@@ -2,7 +2,7 @@
 
 | Document | Language | Description |
 |----------|----------|-------------|
-| [API Reference](API-Documents.md) | EN | API endpoints, request/response formats, quick tests |
+| [API Reference](API-Reference.md) | EN | API endpoints, request/response formats, quick tests |
 | [ARCHITECTURE](ARCHITECTURE.md) | EN | Overall data flow, component relationships, deployment pattern matrix|
 | [Admin Manual](ADMIN_MANUAL.md) | EN | Environment variables, mapping config, custom Git platform |
 | [User Manual](USER_MANUAL.md) | EN | User Guide|
