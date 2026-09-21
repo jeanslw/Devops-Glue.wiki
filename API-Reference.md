@@ -1,0 +1,565 @@
+# Devops-Glue API Reference v2.8.0
+
+Base URL: `http://your-domain.com/api`
+
+All endpoints support both `GET` and `POST` unless otherwise noted (`trigger` and scan endpoints are `POST` only).
+
+---
+
+## Response Formats
+
+Use the `?format=` query parameter to control output:
+
+| Parameter | Example | Content-Type |
+|---|---|---|
+| `?format=raw` (default) | `["java/registry","static"]` | `application/json` (raw array) |
+| `?format=json` | `{"data":["java/registry","static"]}` | `application/json` |
+| `?format=xml` | `<?xml...><root><item>java/registry</item></root>` | `application/xml` |
+
+## Common Errors
+
+```json
+{
+  "code": 400,
+  "message": "Error description"
+}
+```
+
+| Status | Meaning |
+|---|---|
+| 200 | Success |
+| 204 | CORS preflight success |
+| 400 | Bad request |
+| 401 | Unauthorized (missing or invalid token) |
+| 403 | Forbidden (insufficient permissions) |
+| 404 | Resource not found |
+| 500 | Server error (Jenkins/Harbor unreachable, etc.) |
+| 503 | Service unavailable (Harbor scanner disabled, etc.) |
+
+## CORS
+
+All endpoints allow cross-origin access by default (`Access-Control-Allow-Origin: *`).
+
+Allowed methods: GET, POST, PUT, DELETE, PATCH, OPTIONS.
+Allowed headers: Content-Type, Authorization, X-Requested-With, Accept.
+
+To restrict origins, edit `config/settings.php`:
+
+```php
+'cors' => [
+    'allowed_origins' => ['https://your-frontend.com'],
+],
+```
+
+---
+
+## Public Endpoints (No Auth)
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/health` | GET | Health check |
+| `/api/i18n/{locale}` | GET | Get language pack (`zh_CN` or `en`) |
+| `/api/docs` | GET | Swagger UI page (shows the embedded login form when unauthenticated) |
+| `/api/openapi.json` | GET | OpenAPI spec (requires credentials) |
+| `/api/admin/login` | POST | Login, returns Bearer token |
+| `/api/admin/logout` | POST | Logout, revoke token |
+| `/.well-known/openid-configuration` | GET | OIDC discovery document (public; see [Single-Sign-On](Single-Sign-On.md)) |
+| `/.well-known/jwks.json` | GET | OIDC signing keys (public) |
+
+---
+
+## Health Check
+
+```
+GET /api/health
+```
+
+Returns connectivity status of Jenkins, Git platforms, and Harbor, plus system stats.
+
+```json
+{
+  "status": "ok",
+  "checks": {
+    "jenkins": true,
+    "jenkins_version": "2.504",
+    "git": [{"name": "gitlab", "api_version": "v4", "reachable": true}],
+    "harbor": true,
+    "harbor_version": "v2",
+    "harbor_components": {"core": true, "jobservice": true, "registry": true}
+  },
+  "stats": {"total_maps": 15, "active_maps": 12, "git_platforms": 2, "harbor_repos": 8},
+  "build_mode": "jenkins,gitlab_ci,gitea_ci",
+  "build_modes": ["jenkins", "gitlab_ci", "gitea_ci"],
+  "build_mode_source": "database",
+  "db_driver": "mysql",
+  "app_version": "2.7.0",
+  "app_env": "production",
+  "time": "2026-08-10 12:00:00"
+}
+```
+
+- `status`: `ok` | `degraded`
+- `jenkins`: `true` / `false` / `null` (null = gitlab_ci mode, Jenkins not checked)
+- `harbor`: `true` / `false` / `null` (null = Harbor not configured)
+- HTTP 200 (ok) / 503 (degraded)
+
+---
+
+## Main Module (`/api/main`)
+
+> **Auth:** All Main endpoints require Bearer Token (obtained via `POST /api/admin/login`). Add `Authorization: Bearer <token>` header.
+
+### List Jobs
+```
+GET /api/main/jobs/list
+```
+
+Returns string array: `["java/registry", "php/myapp", "static"]`
+
+In `gitlab_ci` mode, returns active job names from mapping. In other modes, returns all Jenkins jobs (falls back to mapping on error).
+
+### Job/Git/Harbor Mapping (grouped by project, 30s cache)
+```
+GET /api/main/map/list
+```
+
+Returns JSON with `projects` keyed by job name (or current_path), plus platform URLs:
+
+```json
+{
+  "projects": {
+    "tools/registry": {
+      "git_platform": "gitlab",
+      "build_provider": "jenkins",
+      "git_remote": "http://URL/tools/registry.git",
+      "project_id": 2,
+      "web_url": "http://your-gitlab/group/project",
+      "harbor_repository": "mycode/code-runtime",
+      "platform_source": "auto",
+      "detection_method": "",
+      "jobs": ["java/registry"]
+    }
+  },
+  "jenkins_url": "http://your-jenkins:8080",
+  "harbor_url": "http://your-harbor"
+}
+```
+
+### Git Platforms (static config)
+```
+GET /api/main/git/platforms
+```
+
+Returns configured Git platforms and Harbor API info.
+
+### Platform Discovery (dynamic scan)
+```
+GET /api/main/git/discovery
+```
+
+Returns configured and unconfigured Git platform list.
+
+---
+
+## Build Module (`/api/build`) — v2.3.0
+
+> Unified entry for Jenkins / GitLab CI (pull-based) and Custom_Push (push-based, theoretically supporting all CI). Legacy `/api/jenkins/*` routes are deprecated.
+>
+> **Auth:** All Build endpoints require Bearer Token (obtained via `POST /api/admin/login`). Add `Authorization: Bearer <token>` header.
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/build/jobs/list` | GET/POST | Build job list for CI admin page (raw: job name array; json: with provider info). CD deploy side uses `/api/build/projects` |
+| `/api/build/projects` | GET/POST | Active mappings + latest tag per project (for CD deploy side; not filtered by build_mode) |
+| `/api/build/config-mode` | GET | Build config mode (`{mode, source, has_jenkins, has_gitlab_ci}`) |
+| `/api/build/{path}/trigger` | GET/POST | Trigger build (JSON body: `{"ref":"","variables":{"param":"value"}}`) |
+| `/api/build/{path}/variables` | GET/POST | Build parameters / CI variables (raw: param name array; json: full metadata) |
+| `/api/build/{path}/branches` | GET/POST | Git branch list (plain string array) |
+| `/api/build/{path}/pipelines` | GET/POST | Pipeline list (`?list=id\|build\|time\|success`) |
+| `/api/build/{path}/pipelines/{id}` | GET/POST | Pipeline detail + Jobs (each job has `id` + `log_url`) — Gitea CI only |
+| `/api/build/{path}/pipelines/{id}/logs` | GET/POST | Pipeline logs (text/plain; `id`=run id, returns all job logs combined) — Gitea CI only |
+| `/api/build/{path}/logs/{id}` | GET/POST | Build logs (text/plain; `id`=job id from `jobs[].id` of `/pipelines/{runId}`, not the run id) |
+| `/api/build/{path}/pipelines/{id}/retry` | POST | Retry pipeline (GitLab CI only) |
+| `/api/build/{path}/pipelines/{id}/cancel` | POST | Cancel pipeline (GitLab CI only) |
+| `/api/build/{path}/scan-sync` | POST | Harbor scan sync (`{"tag":"v3.0.0"}`, tag optional = latest) |
+| `/api/build/{path}/tag` | GET/POST | Pipeline -> Tag mapping (`?pipeline=10`) |
+| `/api/build/{path}/tags` | GET/POST | Paginated project tag list (`?page=1&page_size=50`) |
+| `/api/build/{path}/commit-status` | POST | Commit status write-back (security scans) |
+| `/api/build/{path}/report` | POST | Custom Push CI result report (custom_push only, single terminal write) |
+
+`{path}` is the job name or `current_path` from the job-git mapping.
+
+### Trigger Build
+
+POST JSON body (or GET query string as fallback for legacy Jenkins):
+```json
+{
+  "ref": "master",
+  "variables": {"param": "value"}
+}
+```
+Body root-level keys (except `ref`, `variables`, `format`, `token`) are merged into variables automatically.
+
+### Commit Status Write-back
+
+Required: `sha`, `state` (`pending`/`success`/`failed`/`error`), `context`, `description`.
+Optional: `target_url`, `check_type` (defaults to `context`), `tag`.
+
+Works with all Git providers (GitLab/GitHub/Gitee/Gitea), independent of CI system. Also records to `ci_security_checks` table for audit.
+
+### Scan Sync
+
+Triggers Harbor vulnerability scan and writes result back to Git platform commit status (`harbor-scan` context). If `tag` is omitted, uses the latest tag from Harbor.
+
+### Custom Push CI Result Report (report)
+
+For custom_push build provider only: after user CI completes, report the terminal result in one call — no `pending`/`running` intermediate states. Devops-Glue only stores metadata and log URL pointers; it does not participate in builds nor store log content.
+
+Required: `pipeline_iid` (build ID, integer), `status` (`success`/`failed`/`aborted`), `finished_at` (build completion time); when `status=success`, `tag` is required and `harbor_repository` is resolved from `job_git_map` (body value ignored). `harbor_repository` must be a two-segment `project/repo` path (e.g. `mycode/runner-ci`), not a registry URL; both the repository and the `tag` are verified to actually exist in Harbor on report (400 if either is missing).
+Optional: `started_at`, `ref`, `sha`, `exit_code`, `log_url`, `web_url`.
+Custom variables: any other field (e.g. `env`) is stored in `variables_json`.
+
+```json
+{
+  "pipeline_iid": 123,
+  "status": "success",
+  "finished_at": "2026-08-18T10:05:12+08:00",
+  "started_at": "2026-08-18T10:00:00+08:00",
+  "sha": "a1b2c3d4e5f6",
+  "ref": "main",
+  "exit_code": 0,
+  "log_url": "https://ci.example.com/build/123/log",
+  "web_url": "https://ci.example.com/build/123",
+  "tag": "v1.0.0",
+  "env": "prod"
+}
+```
+
+> On `success`, `tag` and a resolvable `harbor_repository` are mandatory and `ci_pipeline_artifacts` is written (provider, project_id, pipeline_iid, project_key, repository, tag, status), read by the CD layer via `GET /api/build/{path}/tag` (list views use `GET /api/build/projects` / `GET /api/build/{path}/tags`).
+> Fields outside control fields (`pipeline_iid`/`status`/`finished_at`/`started_at`/`ref`/`sha`/`exit_code`/`log_url`/`web_url`/`tag`/`harbor_repository`) are stored in `variables_json`.
+> `(job_name, pipeline_iid)` is a unique key; duplicate reports overwrite (UPDATE) the existing record.
+
+---
+
+## Git Module (`/api/git`)
+
+> **Auth:** All Git endpoints require Bearer Token (obtained via `POST /api/admin/login`). Add `Authorization: Bearer <token>` header.
+
+```
+GET /api/git/{path}/branches
+```
+
+`{path}` is the job name from the mapping. Returns: `["master","devops","main"]`
+
+Supports GitLab, Gitee, GitHub, and Gitea. Automatically resolves the Git repository from the job mapping.
+
+---
+
+## Harbor Module (`/api/harbor`)
+
+> **Auth:** All Harbor endpoints require Bearer Token (obtained via `POST /api/admin/login`). Add `Authorization: Bearer <token>` header.
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/harbor/projects` | GET/POST | Project list |
+| `/api/harbor/{project}/repositories` | GET/POST | Repository list |
+| `/api/harbor/{project}/repositories/{repository}/tags` | GET/POST | Tag list (double-encode `/` as `%2F`) |
+| `/api/harbor/{project}/repositories/{repository}/tags/{tag}/scan` | POST | Trigger image scan |
+| `/api/harbor/{project}/repositories/{repository}/tags/{tag}/scan` | GET | Get scan report |
+
+---
+
+## Admin Module (`/api/admin`)
+
+All admin endpoints (except `login` and `logout`) require Bearer Token (obtained via `POST /api/admin/login`).
+
+### Login
+
+```
+POST /api/admin/login
+```
+
+Request body:
+```json
+{
+  "username": "admin",
+  "password": "your_password"
+}
+```
+
+Response:
+```json
+{
+  "token": "a1b2c3...(64-char hex)",
+  "role": "admin",
+  "user": "admin",
+  "is_root": true,
+  "permissions": ["ci.manage", "ci.users.manage", "..."]
+}
+```
+
+Token expires in 24 hours. `super_admin` role returns `"*"` for permissions.
+
+### Admin Endpoints
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/admin/login` | POST | Login (public, no auth) |
+| `/api/admin/logout` | POST | Logout, revoke token (public, no auth) |
+| `/api/admin/password` | PUT | Change own password (requires old password) |
+| `/api/admin/job_git_map` | GET | Mapping list (supports `?search=&platform=&provider=&page=&per_page=`) |
+| `/api/admin/job_git_map` | POST | Add mapping |
+| `/api/admin/job_git_map` | PUT | Update mapping (requires `_original_job_name`) |
+| `/api/admin/job_git_map` | DELETE | Delete mapping (`?job_name=...`) |
+| `/api/admin/discover` | POST | Auto-discover Jenkins jobs |
+| `/api/admin/custom_builds` | GET | Custom_Push build records (supports `?page=&per_page=`; requires `ci.mode.edit`) |
+| `/api/admin/security_checks` | GET | Security scan audit records (supports `?project=&check_type=&state=&writeback=&exclude=&page=&per_page=`) |
+| `/api/admin/platform_versions` | GET/PUT | Platform API version config |
+| `/api/admin/build_mode` | GET/PUT | Build mode (enabled CI source set, e.g. jenkins,gitlab_ci,gitea_ci) |
+| `/api/admin/platform_config` | GET | Platform access status (masked — only returns each platform's `configured` boolean, never URL/account/credential; requires `ci.system`) |
+| `/api/admin/system_info` | GET | Database schema status (driver / schema version / is_current / PHP version / core table presence; requires `ci.system`) |
+| `/api/admin/migrate` | POST | Manually trigger database migration (create missing tables + seed permissions + mark schema current; super_admin only) |
+| `/api/admin/operation_logs` | GET | Operation audit log (filter by `?username=&action=&result=&operator_type=&date_from=&date_to=&page=&per_page=`; requires `ci.operation-logs`) |
+| `/api/admin/users` | GET | User list (admin sees all; non-admin cannot see admin users) |
+| `/api/admin/users` | POST | Create user (body: `username`, `password`, `role`, `systems`) |
+| `/api/admin/users/{username}` | PUT | Update user (body: `password` and/or `role`) |
+| `/api/admin/users/{username}` | DELETE | Delete user (cannot delete root account or self) |
+| `/api/admin/users/{username}/password` | PUT | Reset another user's password (body: `new_password`, min 8 chars; super_admin only) |
+| `/api/admin/users/{username}/status` | PUT | Enable / disable a user (body: `enabled: true|false`, `status: 1|0` also accepted; disabling signs the user out immediately; root cannot be disabled; requires `ci.users.manage_admin`) |
+| `/api/admin/roles` | GET | Role list |
+| `/api/admin/roles` | POST | Create custom role (requires `ci.users.manage_admin`) |
+| `/api/admin/roles/{id}` | PUT | Update role permissions (full replacement, requires `ci.users.manage_admin`) |
+| `/api/admin/roles/{id}` | DELETE | Delete custom role (requires `ci.users.manage_admin`) |
+| `/api/admin/permissions` | GET | Permission list (with `is_builtin` / `created_at`) + implied rules (`implied` / `builtin_implied`) (requires `ci.permissions.list`) |
+| `/api/admin/permissions` | POST | Register permission (body: `perm_key`, `description`, `parent_key?`; updates and preserves first registration time if it already exists; requires `ci.permissions.register`) |
+| `/api/admin/permissions/{perm_key}` | DELETE | Delete permission (builtin keys cannot be deleted, registered ones can; cascades role_permissions/implied_rules; requires `ci.permissions.register`) |
+| `/api/admin/implied_rules` | POST | Create implied rule (body: `source_key`, `target_key`; requires `ci.permissions.rules`) |
+| `/api/admin/implied_rules` | DELETE | Delete implied rule (`?source_key=&target_key=`; builtin implied rules cannot be deleted, user-added ones can; requires `ci.permissions.rules`) |
+| `/api/admin/me/permissions` | GET | Get current user's permissions (super_admin returns wildcard `"*"`) |
+
+### Permission Checks
+
+- Creating/updating/deleting **admin** users requires `ci.users.manage_admin` permission
+- Creating/updating custom roles requires `ci.users.manage_admin` permission
+- Permission management requires corresponding `ci.permissions.*` permissions
+
+---
+
+## RBAC Module (`/api/rbac`)
+
+> **For CD service accounts only**: lets trusted services such as Devops-Glue CD manage CD users and roles; not intended for the browser-based admin panel. Authentication accepts **API tokens only** (must carry the `rbac.user.write` scope — see "API Token Management" below); calls made with a logged-in session token always return 403. Unlike the interactive `/api/admin/users` backend, users created / updated here always get `systems: cd`, and creating or deleting `super_admin` is forbidden; passwords must be at least 8 characters.
+>
+> **Security boundaries since v2.8.1**: update / delete endpoints only operate on accounts whose `systems` contains `cd` (non-CD accounts return 403); `verify-password` likewise rejects `root` / `super_admin` and non-CD accounts, and is rate-limited to **5 failures / 15 minutes per IP + username**, returning 429 when exceeded.
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/rbac/users` | POST | Create a CD account (body: `username`, `password`, `role`) |
+| `/api/rbac/users` | GET | List CD accounts |
+| `/api/rbac/users/{username}` | GET | Get one account |
+| `/api/rbac/users/{username}` | PUT | Update an account (body: `password` and/or `role`) |
+| `/api/rbac/users/{username}` | DELETE | Delete an account (root / super_admin protected) |
+| `/api/rbac/users/{username}/verify-password` | POST | Verify an account password (body: `password`; for CD-side login checks) |
+| `/api/rbac/roles` | GET | List available roles |
+
+---
+
+## Dashboard Module (`/api/dashboard`)
+
+> **Read-only monitoring endpoints**: designed to be consumed by data sources such as Grafana Infinity. Any valid Bearer token works (session or API token), but the caller must hold the `ci.manage` permission (same level as viewing mappings). Responses are flat JSON rows; when the `cd_*` tables are missing the related fields degrade gracefully without affecting the rest.
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/dashboard/mapping` | GET | Mapping rows (for Table / Stat panels) |
+| `/api/dashboard/deployment` | GET | Deployment record rows (for Table / Stat panels) |
+| `/api/dashboard/build` | GET | Build record rows |
+| `/api/dashboard/trends` | GET | Trend data |
+
+---
+
+## API Token Management (Service Accounts / Third-Party)
+
+> For CD system service accounts (Jenkins / GitLab CI scripts) or third-party systems. API tokens are **independent of the RBAC permission system** — they carry an endpoint permission list (scope) directly and are not tied to any user or role.
+>
+> Only **super_admin** can create / revoke / delete tokens via the admin UI (the "API Management" menu) or the endpoints below.
+
+### Core Concepts
+
+- Plaintext tokens use a `dg_` prefix + 64 hex chars, e.g. `dg_8f3a…`.
+- The server stores only the `sha256(plaintext)` hash — **the plaintext is returned exactly once** at creation; save it immediately.
+- Tokens may set an expiry (`expires_at`, Unix seconds); empty means never expires.
+- Tokens are sent via the standard `Authorization: Bearer <token>` header, sharing the same auth entry point as admin login tokens.
+
+### Scope Catalog (selected when creating a token)
+
+| Scope key | Description | Endpoints covered |
+|---|---|---|
+| `main` | MAIN (read-only) | `/api/main/*` |
+| `git` | GIT (read-only) | `/api/git/*` |
+| `harbor.read` | Harbor read | `/api/harbor/*` (except scan trigger) |
+| `harbor.scan` | Harbor scan trigger | `POST /api/harbor/{project}/repositories/{repo}/tags/{tag}/scan` |
+| `build.read` | Build read | `/api/build/*` (except write/report below) |
+| `build.write` | Build execution | `trigger` / `retry` / `cancel` |
+| `build.report` | Build report | `scan-sync` / `commit-status` / `report` (CI script callbacks) |
+
+> **Notes:**
+> - `/api/health` needs no scope — any valid token works.
+> - `/api/admin/*` (admin endpoints) are **always forbidden** for API tokens (fail-closed), returning 403 regardless of scopes.
+> - Unknown paths are also fail-closed (403).
+> - A token may hold multiple scopes; scopes do not imply each other.
+
+### Admin Endpoints (super_admin only)
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/admin/api_tokens/scopes` | GET | Return the selectable scope catalog (`{"scopes":[{"key":"main","label":"MAIN (read-only)"},…]}`) |
+| `/api/admin/api_tokens` | GET | List tokens (**no plaintext**, returns `{"tokens":[…]}`) |
+| `/api/admin/api_tokens` | POST | Create a token, returns one-time plaintext |
+| `/api/admin/api_tokens/{id}/revoke` | POST | Revoke (**disable**, keeps the record), returns `{"ok":true}` |
+| `/api/admin/api_tokens/{id}` | DELETE | Delete (**hard delete** the record), returns `{"ok":true}` |
+
+#### Create Token
+
+Request body:
+
+```json
+{
+  "name": "jenkins-scan-bot",
+  "scopes": ["main", "harbor.read", "harbor.scan", "build.report"],
+  "expires_at": 1786579200,
+  "note": "Used by the Jenkins scan writeback script"
+}
+```
+
+- `name` required; `scopes` array (invalid keys are dropped); `expires_at` optional (Unix seconds, empty = never); `note` optional.
+
+Response (**plaintext shown only once**):
+
+```json
+{
+  "id": 1,
+  "token": "dg_8f3a4b1c…（64 hex chars）"
+}
+```
+
+### Usage Examples
+
+```bash
+# ① super_admin login (for admin endpoints)
+ADMIN_TOKEN=$(curl -s -X POST "http://URL/api/admin/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"your_password"}' | jq -r '.data.token')
+
+# ② Create an API token (returns one-time plaintext)
+NEW_TOKEN=$(curl -s -X POST "http://URL/api/admin/api_tokens" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -d '{"name":"jenkins-scan-bot","scopes":["main","harbor.read","harbor.scan","build.report"]}' \
+  | jq -r '.token')
+
+# ③ Call business endpoints with the API token (same as admin login token)
+curl "http://URL/api/main/map/list" \
+  -H "Authorization: Bearer $NEW_TOKEN"
+
+# Trigger Harbor scan (requires harbor.scan scope)
+curl -X POST "http://URL/api/harbor/mycode/repositories/diagnosis-runtime/tags/v1.0.0/scan" \
+  -H "Authorization: Bearer $NEW_TOKEN"
+
+# Write back scan results (requires build.report scope, called from CI scripts)
+curl -X POST "http://URL/api/build/static/scan-sync" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $NEW_TOKEN" \
+  -d '{"tag":"v1.0.0"}'
+
+# Custom Push CI result report (requires build.report scope, custom_push only)
+curl -X POST "http://URL/api/build/php/myapp/report" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $NEW_TOKEN" \
+  -d '{"pipeline_iid":123,"status":"success","finished_at":"2026-08-18T10:05:12+08:00","exit_code":0,"log_url":"https://ci.example.com/build/123/log","tag":"v1.0.0","env":"prod"}'
+
+# ④ Revoke a token (disable, keeps the record)
+curl -X POST "http://URL/api/admin/api_tokens/1/revoke" \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+
+# ⑤ Delete a token (hard delete the record)
+curl -X DELETE "http://URL/api/admin/api_tokens/1" \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+> **Note:** If a token lacks the required scope for an endpoint, it returns `403` (`{"code":403,"message":"API token lacks permission for this endpoint"}`). Admin endpoints always return 403 for API tokens.
+
+---
+
+## Quick Test Commands
+
+```bash
+# Health check (no auth required)
+curl "http://URL/api/health"
+
+# Login and get token
+TOKEN=$(curl -s -X POST "http://URL/api/admin/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"your_password"}' | jq -r '.data.token')
+
+# Trigger build (POST JSON, requires auth)
+curl -X POST "http://URL/api/build/static/trigger" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"ref":"master","variables":{"branches":"master"}}'
+
+# Query job variables (requires auth)
+curl "http://URL/api/build/static/variables" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Query Git branches via build endpoint (requires auth)
+curl "http://URL/api/build/static/branches" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Query Git branches via git endpoint (requires auth)
+curl "http://URL/api/git/static/branches" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Query mapping (requires auth)
+curl "http://URL/api/main/map/list" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Query configured Git platforms (requires auth)
+curl "http://URL/api/main/git/platforms" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Query platform discovery (requires auth)
+curl "http://URL/api/main/git/discovery" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Build job list (requires auth)
+curl "http://URL/api/build/jobs/list" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Build config mode (requires auth)
+curl "http://URL/api/build/config-mode" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Harbor projects (requires auth)
+curl "http://URL/api/harbor/projects" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Harbor tags (requires auth)
+curl "http://URL/api/harbor/mycode/repositories/diagnosis-runtime/tags" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Trigger Harbor scan (requires auth)
+curl -X POST "http://URL/api/harbor/mycode/repositories/diagnosis-runtime/tags/v1.0.0/scan" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Get Harbor scan report (requires auth)
+curl "http://URL/api/harbor/mycode/repositories/diagnosis-runtime/tags/v1.0.0/scan" \
+  -H "Authorization: Bearer $TOKEN"
+
+# Commit status write-back (requires auth)
+curl -X POST "http://URL/api/build/static/commit-status" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"sha":"abc123","state":"success","context":"security-scan","description":"No vulnerabilities"}'
+
+# CORS preflight test (no auth required)
+curl -X OPTIONS "http://URL/api/main/jobs/list" -H "Origin: http://example.com" -v
+```
