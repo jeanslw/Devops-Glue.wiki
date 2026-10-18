@@ -1,4 +1,4 @@
-# Devops-Glue API FAQ v2.8.0
+# Devops-Glue API FAQ v2.10.0
 
 ## Table of Contents
 
@@ -26,7 +26,9 @@
 
 ```bash
 cp config/app.env.example config/app.env
-# Edit app.env — at minimum, configure one Git platform URL and Token
+# Edit app.env — at minimum the DB connection and the seed admin credentials.
+# Git / Harbor / Jenkins connections live in the DB: configure them on the
+# admin "Platform Connections" page after first login.
 composer install --no-dev
 php -S 0.0.0.0:8080 -t public/
 ```
@@ -109,18 +111,54 @@ You need to configure mapping relationships in the admin panel (`/admin`). After
 
 ### Q: What does "three-layer app.env loading" mean?
 
-Loading order (later overrides earlier):
+File loading order (later overrides earlier):
 1. `config/app.env` — Base config (gitignored, contains real passwords)
-2. `config/app.env.{APP_ENV}` — Environment override (e.g., `app.env.production`)
+2. `config/app.env.{APP_ENV}` — Environment override (e.g., `app.env.production` / `app.env.staging`)
 3. `config/app.env.local` — Local override (gitignored, personal tweaks)
 
-`APP_ENV=production` only loads `app.env`; `app.env.production` is not needed.
+Effective priority: `app.env.local` > real environment variables (Docker `env_file` / shell export / `SetEnv` / panel env vars) > `app.env.{APP_ENV}` > `app.env`.
+
+- When `app.env.local` exists, the keys it defines are final (they even beat real environment variables);
+- `APP_ENV=production` only loads `app.env`; `app.env.production` is not needed;
+- The override logic lives in `src/Support/EnvFileLoader.php` (shared by Bootstrap and the bin/cli scripts), so loading behaviour only has to change in one place.
 
 ### Q: Why don't app.env changes take effect?
 
+- The same key is shadowed by a higher-priority source: `config/app.env.local`, `config/app.env.{APP_ENV}` and real environment variables (Docker `env_file`, Apache `SetEnv`, panel env vars) all outrank `app.env`
+- The reverse trap (before 2.8.6): a key written in `app.env.local` but already defined in `app.env` did **not** take effect — the override layers wrongly used `Dotenv::createUnsafeImmutable()`, and phpdotenv's Immutable means "do not write if the variable already exists". Fixed by switching to `createUnsafeMutable()`
 - Some config (e.g., `build_mode`, mapping data) is persisted to the database on first boot, and the DB takes precedence thereafter
 - Runtime configuration can be modified in the admin panel instead of editing `app.env`
 - If you must reload from `app.env`, delete the corresponding row in `ci_app_settings` and restart
+- **Since v2.10.0**, the Git / Harbor / Jenkins connections and OIDC/SSO config are moved into the DB (`ci_platform_connections` / `ci_oauth_clients` / `ci_app_settings`): the application **no longer reads** the `*_BASE_URL` / `*_TOKEN` / `HARBOR_*` / `JENKINS_*` / `*_OIDC_*` connection env keys, so changing them naturally does nothing. To change a connection, go to the admin "Platform Connections" / "OIDC / SSO Config" page, or run `cli/migrate-*` to migrate old values (see "Configuration migration" below).
+
+### Q: Docker deployment: why don't changes to HARBOR_* in `config/app.env` take effect?
+
+> **Since v2.10.0**: the Harbor connection (`HARBOR_BASE_URL` / `HARBOR_USER` / `HARBOR_PASSWORD`) has moved into the DB (`ci_platform_connections`) and the app no longer reads env, so the "root `.env` override" described here no longer applies to the Harbor connection keys — edit Harbor on the "Platform Connections" page. The explanation below only applies to keys still read from env (`DB_*`, `SECRET_KEY`, `CI_API_TOKEN`, `DATA_ENC_KEY`, etc.).
+
+Root `app.env` is the Docker Compose shared variable file; `env_file` injects it into the container as **real environment variables**, and the app gives OS env vars priority (layer 1 of `src/Support/EnvFileLoader.php` uses `Dotenv::createImmutable`), which **overrides same-name keys in `config/app.env`**. Therefore:
+
+- Under Docker, the keys still read from env (`SECRET_KEY` / `CI_API_TOKEN` / `DB_*`, etc.) always follow the **root `app.env`**; same-name entries in `config/app.env` are silently overridden;
+- Exception: if `config/app.env.local` exists inside the project, the keys it defines win over everything — **including the real environment variables injected by `env_file`** (that file is gitignored and normally absent from the image);
+- Placeholder values left unchanged in root `app.env` (e.g. `CD_BASE_URL=http://YOUR_CD_URL`) take effect too — if CD calls hit `YOUR_CD_URL`, check whether root `app.env` was updated;
+- Bare-metal deployments have no `env_file` injection, so editing `config/app.env` is enough.
+
+### Q: After upgrading to v2.10.0, the Git / Harbor / Jenkins / OIDC config moved from env to DB — how do I migrate?
+
+Since v2.10.0 the **DB is the single source of truth** for these connection settings; the app no longer reads env:
+
+- Git / Harbor / Jenkins (six platforms) → `ci_platform_connections` (admin "Platform Connections" page)
+- OIDC client whitelist → `ci_oauth_clients`; issuer / id_token_ttl → `ci_app_settings` (admin "OIDC / SSO Config" page)
+
+After upgrading to v2.10.0, run each offline migration script once to move the old env values into the DB:
+
+```bash
+php cli/migrate-platform-connections.php   # env → ci_platform_connections
+php cli/migrate-oidc.php                   # env → ci_app_settings + ci_oauth_clients
+```
+
+Both scripts are **idempotent and non-destructive**: existing DB values / rows are not overwritten, only "env has a value, DB has none" items are filled in; at the end they also encrypt any remaining plaintext sensitive columns. Exit code 0 = done (including "nothing to migrate"), 1 = fatal (DB unreachable, table missing, missing `DATA_ENC_KEY`, etc.). Once the values are visible in the admin panel, you may delete these connection keys from `config/app.env` (the app will never read them again).
+
+> Note: the signing private key `OIDC_RSA_PRIVATE_KEY` / `OIDC_KEY_FILE` is **not** migrated — it is always env / file; multi-replica deployments must still inject the same private key.
 
 ### Q: Error: "DB_DRIVER must be sqlite or mysql"?
 
@@ -162,10 +200,10 @@ Check if the `build_provider` field of each mapping item matches the actual buil
 
 ### Q: Error: "Build system 'xxx' not configured"?
 
-The selected `build_mode` requires environment variables that aren't configured:
-- `jenkins` → requires `JENKINS_BASE_URL`
-- `gitlab_ci` → requires `GITLAB_BASE_URL` + `GITLAB_TOKEN`
-- `gitea_ci` → requires `GITEA_BASE_URL` + `GITEA_TOKEN`
+The selected `build_mode` enables a system whose platform connection is not configured yet (maintained on the admin "System Settings → Platform Management → Platform Connections" page, stored in the `ci_platform_connections` DB table):
+- `jenkins` → requires the Jenkins URL
+- `gitlab_ci` → requires the GitLab URL + token
+- `gitea_ci` → requires the Gitea URL + token
 
 ### Q: Build trigger timeout (504)?
 
@@ -257,7 +295,7 @@ Scans all projects for the currently enabled CI sources, auto-extracts Git repos
 
 ### Q: Why don't mapping changes take effect immediately?
 
-The mapping list has a 30-second cache (`cache` table, key=`map_list_{enabled-set}`). Wait 30 seconds for auto-refresh; the cache is also invalidated automatically on any mapping change.
+The mapping list has a 30-second cache (`ci_cache` table, key=`map_list_{enabled-set}`). Wait 30 seconds for auto-refresh; the cache is also invalidated automatically on any mapping change.
 
 ### Q: Duplicate entries appear in "Auto Discover" when multiple CIs are enabled?
 
@@ -277,11 +315,11 @@ No. `api_version` is metadata only; it does not affect actual API routing (route
 
 ### Q: What are the default credentials?
 
-`app.env` values for `ADMIN_USER` / `ADMIN_PASSWORD`. The user is created automatically on first boot and written to the `admin_users` table; thereafter the DB takes precedence.
+`app.env` values for `ADMIN_USER` / `ADMIN_PASSWORD`. The user is created automatically on first boot and written to the `ci_admin_users` table; thereafter the DB takes precedence.
 
 ### Q: Login always returns 401?
 
-The password in `app.env` and the password in `admin_users` table are out of sync.
+The password in `app.env` and the password in `ci_admin_users` table are out of sync.
 
 **Solution:**
 - Reset via an offline patch — contact the author to obtain it
@@ -327,7 +365,7 @@ Total: **25 built-in permissions**. The permission system is fully data-driven. 
 
 ### Q: What are "implied permissions"?
 
-Implied rules live in the dedicated `implied_rules` table (`source_key` → `target_key`), meaning "having A automatically grants B". Direction **MUST strictly follow**:
+Implied rules live in the dedicated `ci_implied_rules` table (`source_key` → `target_key`), meaning "having A automatically grants B". Direction **MUST strictly follow**:
 
 - ✅ **Child → Parent**: e.g. having `cd.bot` automatically shows the parent `cd.notification-manage` menu
 - ❌ **Parent → Child (prohibited)**: adding this direction causes a reverse-dependency bug: "child permissions cannot be revoked while the parent menu is retained"
@@ -357,7 +395,7 @@ Built-in permissions are written by the seed data and have no registration time 
 
 Both conditions must be met: ① the permission is "Registered" (built-in permissions cannot be deleted); ② the current account has the `ci.permissions.register` permission. Without it, even calling the delete endpoint directly returns 403.
 
-> Deleting a registered permission cascades and cleans up related records in `role_permissions` and `implied_rules`.
+> Deleting a registered permission cascades and cleans up related records in `ci_role_permissions` and `ci_implied_rules`.
 
 ### Q: How to create a custom role?
 
@@ -506,6 +544,98 @@ This was an i18n gap in earlier versions, fixed in v2.5.1 (now translated lazily
 
 > Note: `$columnMigrations` is the single source for back-filling columns on existing databases (`columnExists` → `ALTER ADD COLUMN`); `CREATE TABLE` and the init scripts only serve fresh databases. Column types are resolved per driver (`$VARCHAR` / `$TS_TYPE`, etc.).
 
+### Q: I clicked "Sync Schema" but nothing happened — can it change column types or drop columns?
+
+No, by design. The **🔧 Sync Schema** button on the "Data Management → 🗄️ Database" card (equivalent to `php cli/migrate.php`) is **idempotent and additive plus legacy cleanup only**: missing tables via `CREATE TABLE IF NOT EXISTS`, missing columns via `$columnMigrations` (`columnExists` → `ALTER ADD COLUMN`), missing indexes, the retired legacy table dropped, the built-in permission/role seed refreshed, and `schema_version` marked current once `verifySeed()` passes. It **never** renames or drops columns and never changes column types or primary keys — so after changing a column type, dropping a column or changing a primary key, clicking the button changes nothing. The button is not broken.
+
+Such changes are a "manual migration": **stop the service → back up (the "Back up database" button or `cli/backup-db.php`) → run the SQL with database tools → run `php cli/migrate.php` (or click the button) to re-verify**, then check that the Schema status on the "Data Management" page is back to "current" (or read `schema_current` from `GET /healthz`).
+
+### Q: "Sync Schema" says the database account lacks DDL privileges — what now?
+
+It means the application's own database account has no `CREATE` / `ALTER` privileges (very common in `DB_AUTO_MIGRATE=false` minimal-privilege deployments, where the app account only gets DML). The button answers **409** instead of a vague "migration failed", and there are two ways out:
+
+- Run `php cli/migrate.php` with an account that has DDL privileges (recommended; ideally a step in your deployment pipeline); the **read-only pre-check needs no DDL privileges** — any account can run `php cli/migrate.php --dry-run` first to see which tables/columns would be added (nothing is written; exit codes 0 = nothing to do, 2 = migration needed);
+- Or temporarily set `DB_AUTO_MIGRATE=true` and restart once (auto-migrate mode runs DDL with the app account, which only works if that account was granted database-level `ALL`).
+
+### Q: `/healthz` returns `status: degraded` or `schema_current: false` — what does that mean?
+
+- **HTTP 200 + `status=degraded`**: the database **is reachable**, but the schema version is older than the code (`schema_current=false`, e.g. the image was upgraded before the migration ran); when tables really are missing the response also carries a `tables_missing` array (the missing core table names). Running `php cli/migrate.php` or clicking "Sync Schema" restores `ok`.
+- **HTTP 503 + `status=degraded`**: the database is unreachable (or core tables are missing so the query fails) — the service really is unavailable.
+- **Why a stale version does not return 503**: during a rolling upgrade "new code + old schema" is an expected intermediate state; returning 503 as well would make the load balancer / K8s pull every replica, far more harmful than the degraded state itself. Monitoring should alert on the `status` / `schema_current` fields.
+- A pure manual deployment with `DB_AUTO_MIGRATE=false` writes no `schema_version` (the app runs no DDL), so `schema_current` stays `null` (unknown) — the probe deliberately does **not** fall back to `seed_version` (a refreshed seed proves nothing about new business columns): it neither degrades nor falsely claims alignment, even when `seed_version` matches the current version.
+- `schema_ahead=true` means the database schema version is **higher** than the code (decided via `version_compare`) = a likely **code downgrade/rollback**; combined with `schema_current=false` it separates "upgraded without migrating" from "the code was rolled back", and the two need different handling (see the next question).
+
+### Q: After upgrading, "Log Center → Deploy Logs" shows "not available / no data" — what now?
+
+- **Read the file log first**: `[部署日志] CD 端点不可用，部署日志审计降级为占位提示` ("CD endpoint unavailable, deploy-log audit degraded to a placeholder", written once per process); its context carries `reason` (the HTTP status, the exception message, or `CD_BASE_URL/CD_API_TOKEN 未配置`) and `url` (the endpoint CI expects, `/api/integration/deploy-logs`).
+- **Most likely causes**: (1) `CD_BASE_URL` / `CD_API_TOKEN` are unset on the CI side — set them to CD's base URL and the matching inbound token (same value on both sides); (2) the endpoint returns non-200 — e.g. 401 when the token does not match, or 503 with an `error_key` (`errors.cd_not_enabled` / `errors.cd_not_deployed` / `errors.db_unavailable` / `errors.ci_contract_unreachable`) when CD itself cannot serve; (3) CD is unreachable or its response is not JSON. Check CD's own health before concluding there are no deploy records.
+- **It may also mean CD was never deployed**: the endpoint simply does not answer, and the page shows the same placeholder — expected behaviour (there are no deploy records to audit), nothing to do beyond configuring `CD_BASE_URL` / `CD_API_TOKEN`.
+- **Why it degrades instead of erroring**: deploy-log auditing is a side path, and an unreachable CD must not turn the admin UI into a 500; but so that "endpoint unreachable" is never misread as "CD has no data", the repository writes one warning log on the first failure so operators can locate it at a glance.
+
+### Q: `/healthz` or the admin "System Info" reports a "Table Consistency" mismatch (`tables_list_drift`) — what now?
+
+- **What it is**: the in-code self-check (`Database::schemaListDrift()`, pure reflection, no database involved) found that the `TABLE_*` constants in `AppConfig` and the `Database::schemaTables()` probe list disagree. The most common cause is adding an application table but forgetting to add the matching line to the probe list (the `ci_api_access_logs` omission fixed in v2.8.9 was exactly that); it can also be a hand-written table name in the list (a value that is not a constant).
+- **Impact**: **visibility only** — the admin "Data Management → Tables" list shows one table fewer than the real database (or one phantom table more), and the `/healthz` `tables_missing` list cannot notice that table's absence either. Table creation / column back-fill is unaffected (the DDL authority is `ensureTables()`), so the probe only degrades (**still HTTP 200**) instead of pulling traffic; at the same time an error log line is written at bootstrap (once per process), the admin "System Info → Table Consistency" row names the tables in red, and `cli/migrate.php` prints a warning (exit code untouched).
+- **What to do**: it means this instance runs code that differs from what CI verified (an image upgrade or a hand-patched build bypassed the CI gate) — update to a build containing the fix. If you are editing the code locally, add the missing table in `Database::schemaTables()` (or verify the names against `AppConfig`) and run `vendor/bin/phpunit`: it names the missing table immediately.
+- **Why the probe never returns 500 and never pulls traffic**: this is a bookkeeping problem, not a data or schema failure; taking the service down over a list typo trades availability away for zero safety. The hard gate lives in the unit test (`DatabaseBootstrapTest::testSchemaProbeListCoversEveryAppOwnedTable`, sharing the same comparison logic as the runtime self-check).
+
+### Q: Startup fails with "RBAC seed partially failed (N items…)" — what now?
+
+It means **at least one row failed while seeding RBAC** (permission definitions / implied rules / system roles / role-permission inserts or pruning). The system deliberately **refuses to start half-broken**: the exception is thrown → the version marker is not advanced → the next boot retries the whole seed (self-healing).
+
+How to diagnose:
+
+1. Search the file log for `seedRbac 部分失败：种子未播全` — `sample` carries the first 5 failures (step, key, real error);
+2. In "Log Center → Operation Log", filter by action `rbac_seed_failed` (`detail.sample` has the same content; deduplicated for 10 minutes so retries do not spam it).
+
+Typical causes: the table was changed by hand to disagree with the code (a dropped column, an added `NOT NULL`), insufficient database privileges, or a lock timeout. Fix the root cause and restart (or run `php cli/migrate.php`); a successful retry advances the marker normally and leaves a `schema_upgrade` / `schema_init` row in the operation log.
+
+> Why fail-fast instead of "log and continue": a half-seeded RBAC shows up as "a button/endpoint that should be there is missing", which gets investigated as a feature bug for a long time — far harder to pinpoint than a failed startup.
+
+### Q: How do I generate and back up the sensitive-field encryption key `DATA_ENC_KEY`? What if I lose it or need to rotate it?
+
+`DATA_ENC_KEY` is the AES-256-GCM symmetric key (base64-encoded 32 bytes) for `ci_platform_connections` (token/username/password) and `ci_oauth_clients` (secret):
+
+- **Generate**: `php -r "echo base64_encode(random_bytes(32));"` (write it into `config/app.env`, or inject it via orchestration).
+- **Missing = fail-closed**: when it is unset, any encrypted write / read errors out; the migration scripts also exit before writing, leaving no "half-encrypted" state behind. Docker's `env-check` **refuses to start** when the key is missing (`docker compose up -d` fails with a prompt to configure it); even if that precheck is bypassed (k8s / bare metal, or the key is removed after startup), `bootstrap()` throws instead of running silently when it finds `enc:v1:` ciphertext in the DB without a key.
+- **Must back up**: if the key is lost, the token/secret ciphertext in the DB is **permanently undecryptable** (no back door, no recovery).
+- **Same value across replicas**: all web replicas and the worker must use the same key to decrypt the same plaintext.
+- **Docker replicas**: with `docker compose up -d --scale web=N`, every web replica and the worker bind-mount the same host `./config/app.env` (read-only), so a single `DATA_ENC_KEY` written there is naturally identical everywhere — do not generate it per container.
+- **Kubernetes deployment**: put `DATA_ENC_KEY` into the `devops-glue-app-env` Secret (`config/k8s/devops-glue.yaml` already carries the `CHANGE_ME_DATA_ENC_KEY` placeholder); that Secret is mounted by both the web and worker Deployments, so every Pod naturally reads the same value — do not generate it per Pod, otherwise decrypting the ciphertext fails across replicas.
+- **Leaked = everything decryptable**: anyone with the key can decrypt all ciphertext, so keep it separate from the database and never commit it to git.
+
+**Rotating the key**: this release provides no automatic rotation tool. Encryption means "the old key cannot decrypt new ciphertext and the new key cannot decrypt old ciphertext", and the admin panel only returns `*_set` booleans (no plaintext), so before rotating, back up the plaintext first (old env values or an ops ledger). After rotating, the old ciphertext is void — re-enter the values on the "Platform Connections" / "OIDC / SSO Config" page (or re-run the migration scripts) so the new key re-encrypts them.
+
+### Q: I need to roll back (downgrade) to an older version after an upgrade — how?
+
+First decide whether the old code can run against the current database. Migrations here are **additive only and there are no down scripts** (`ensureTables()` only does `CREATE TABLE IF NOT EXISTS` and `ALTER ADD COLUMN`):
+
+**1. Back up first**: the "Back up database" button or `php cli/backup-db.php --force` (zip export; restoring is the offline `bin/restore.php`, which is not shipped in the image).
+
+**2. Decide whether an in-place rollback is possible**: did this upgrade include a "manual migration" (changing a column type, dropping a column, changing a primary key, renaming)? (run `php cli/migrate.php --dry-run` for a read-only pre-check first — it shows which tables/columns the old code would add and writes nothing)
+- Yes → **it will hard-fail**: the old code's SQL no longer matches the old structure, so you must write reverse SQL by hand and rehearse it (no down script is generated).
+- No (only "Sync Schema" / `cli/migrate.php`, purely additive) → an in-place rollback usually works: tables/columns added by the new version **stay** in the database and the old code simply ignores them.
+
+**3. Roll back the code/image** (via the old Docker tag; **do not touch the data volume**). `GET /healthz` will now report `schema_current=false`; use `schema_ahead` for the direction: `true` = the database is newer than the code (i.e. a completed rollback), `false` = the code is newer than the database.
+
+**4. Align the version marker**: run `php cli/migrate.php` (or click "Sync Schema"). Note the two modes differ:
+- **auto-migrate mode**: the first request after the rollback (`bootstrap()`) runs `ensureTables()` (seeding in **merge mode**, see step 5) and rewrites the marker back to the old version, leaving a warning in the log (`… seeding in merge mode … run php cli/migrate.php to converge permissions to the old definitions if you plan to stay downgraded`);
+- **manual mode**: `schema_version` is not rewritten automatically, so the probe stays `degraded` until you explicitly run the migration.
+- **Audit trail (every path, all in the operation log)**: filter by action name in "Log Center → Operation Log":
+  - **automatic bootstrap** (no human action): first provisioning `schema_init`, version advanced `schema_upgrade`, **downgrade `schema_downgrade`** — results `success` / `success` / `failure`; `detail` carries `scope` (`schema` = structure + seed, `seed` = seed only) and `seed_mode`;
+  - **explicit migration**: both the button and `php cli/migrate.php` record `migrate_schema` (with `from → to`; the CLI previously left **no trace at all** in the UI); if the migration happens in the **downgrade direction** (aligning the marker with old code after a rollback), an **additional `schema_downgrade`** row is written (`detail.channel=explicit_migrate`, `seed_mode=prune`) plus a file WARNING — a plain "migrate_schema success" cannot tell you that the marker was pulled back and permissions were converged to the old definitions;
+  - the user is always `system` (operator type `system`); the same transition is recorded **once per 10-minute window** (multi-process startups do not spam it; a bootstrap downgrade and an explicit-migration downgrade **never deduplicate against each other** — merge keeps permissions, prune converges them, different consequences, both must be queryable). A downgrade additionally writes a file WARNING. Occasionally two identical downgrade rows share the same second: that is the race of multiple php-fpm workers bootstrapping concurrently (bounded, harmless).
+
+**5. Review RBAC (nothing is lost, but decide whether to converge)**: during a downgrade the seed automatically switches to **merge mode (add-only)** — permissions the new version granted to system roles (e.g. `viewer`) are **kept**, and mappings the current code expects are added back, so a rollback never silently narrows permissions; new `ci_permissions` / `ci_implied_rules` keys are likewise kept (residual rows, no functional impact); **custom roles are untouched**. If you intend to **stay** on the old version and want permissions converged to the old semantics, run `php cli/migrate.php` (or click "Sync Schema") once — an explicit action always **converges** to the current code definitions (prune).
+
+**6. Spot-check data-level forward compatibility**: new status values / column semantics written by the new version (build status, tag source, scan write-back status, etc.) may be misread by the old code — check by hand and restore from backup if necessary.
+
+**7. CD coordination and front-end cache**: `cd_*` tables and permissions registered by CD via the API are not deleted by a CI downgrade; if CD is newer than CI, confirm the columns CD expects still exist (or downgrade CD too). Hard-refresh the browser if it cached newer front-end JS.
+
+**8. Downgrade impact of the config migration and encryption (v2.10.0)**: `ci_platform_connections` / `ci_oauth_clients` are purely additive tables — the old code simply ignores them, and not rolling them back causes no harm; but the config migration and encryption are both **one-way**. If you deleted the connection keys from `config/app.env` after migrating, downgrading to an old version (which reads only env and not the new tables) cannot read the connections, so platform authentication fails. Therefore **do not rush to delete the env keys after migrating — delete them only once you are sure you won't downgrade**; if they were already deleted, restore them from the original env values before downgrading (non-secret fields like the URL can be read back from the DB; token/secret must be re-entered from your ops ledger).
+
+> In one line: **additive migrations usually make an in-place rollback feasible, and a downgrade never revokes permissions the new version granted (merge seeding); still watch out for the old code misreading data written by the new version, a rollback after a manual structural change requires reverse SQL first, and since v2.10.0 remember the connection config is migrated to the DB with one-way encryption — don't rush to delete the env keys after migrating.**
+
 ### Q: What data is cached and for how long?
 
 | Cache Item | TTL |
@@ -514,11 +644,22 @@ This was an i18n gap in earlier versions, fixed in v2.5.1 (now translated lazily
 | Admin Token (`admin_token_{token}`) | 24 hours |
 | Harbor API version detection (`harbor_api_version`) | 1 hour |
 
+### Q: A new admin feature is missing after an upgrade (e.g. "Migration Mode" stays `-`)?
+
+The browser has a strongly cached copy of the old JS/CSS. Before v2.8.9, nginx served `/assets/*.js|css` with `expires 30d` + `Cache-Control: public, immutable`, and asset filenames carry no content hash — so after upgrading the image, `admin.html` and the API are new while the browser still runs the old `system.js`, leaving the **"Migration Mode" row under Data Management → System Info at its inline placeholder `-`** (the old JS has no rendering code for it). Any other new front-end feature is equally invisible.
+
+v2.8.9 fixes this in two layers: JS/CSS are served with `no-cache` (revalidated on every request, 304 when unchanged), and every asset URL in the templates carries `?v={{APP_VERSION}}` (a new URL per release, so the new file is fetched directly). **If you cached the assets during an older release, one manual hard refresh (Ctrl+F5) is enough**; upgrades no longer need it afterwards.
+
+Troubleshooting: open the browser dev tools → Network and check the `Cache-Control` of the `system.js` response. If it still says `public, immutable` with an `Expires` 30 days out, you are either hitting a not-yet-expired cache entry (hard refresh once) or still running the old nginx config (the `nginx` container mounts the copy from your **deployment directory** — check which path with `docker inspect devops-glue-nginx --format "{{range .Mounts}}{{println .Source}}{{end}}"`; after fixing the right file, `docker exec devops-glue-nginx nginx -s reload` applies it — no image rebuild needed).
+
 ### Q: Health check `/api/health` is slow?
 
 The default timeout for external services is 3-5 seconds. Slow external services can make the overall health check exceed 3 seconds.
 
-**Solution:** Check network connectivity and verify all configured `BASE_URL` values are reachable.
+**Solution:**
+
+- Switch to `GET /api/health/static` (login token required; API tokens get 403): it performs no external probing and returns stats and system info in milliseconds. The admin panel renders these non-probe cards first, then waits for the detailed `/api/health` results.
+- Check network connectivity and verify all configured `BASE_URL` values are reachable; failed probes retry once automatically, so transient hiccups won't immediately mark the service degraded.
 
 ### Q: MySQL connection fails / Access denied?
 
@@ -526,9 +667,15 @@ The default timeout for external services is 3-5 seconds. Slow external services
 - Ensure the MySQL user has table creation privileges (when `DB_AUTO_MIGRATE=true`)
 - In Docker, note that `127.0.0.1` inside the container points to the container itself, not the host
 
-### Q: "Table not found" error?
+### Q: "Table not found" error, or unable to log in after setting `DB_AUTO_MIGRATE=false`?
 
-`DB_AUTO_MIGRATE=false` and you haven't run the init scripts manually. Run `database/mysql_init.sql` or `database/sqlite_init.sql`, or set `DB_AUTO_MIGRATE=true`.
+`DB_AUTO_MIGRATE=false` and the init scripts were never run: this mode does not create tables, so the login endpoint fails with a 500 while applying seed data because the tables are missing (`php cli/db-init.php` prints the exact cause and the next step). Three ways out:
+
+1. Run `database/mysql_init.sql` or `database/sqlite_init.sql`;
+2. Use an account with DDL privileges to run `php cli/migrate.php` (it ignores `DB_AUTO_MIGRATE` and can build an empty database in one shot);
+3. Or set `DB_AUTO_MIGRATE=true` and let the app create the tables.
+
+Note: re-running `database/*.sql` cannot add new columns to **existing** tables (the scripts contain only `CREATE TABLE IF NOT EXISTS`) — after an upgrade, use option 2.
 
 ---
 
@@ -544,14 +691,7 @@ GitLab, GitHub, Gitee, Gitea, with support for custom extensions.
 
 ### Q: How to integrate a self-hosted GitLab/Gitea?
 
-Configure the platform's `BASE_URL` and `TOKEN` in `app.env`:
-
-```ini
-GITLAB_BASE_URL=https://gitlab.yourcompany.com
-GITLAB_TOKEN=glpat-xxxx
-GITEA_BASE_URL=https://git.yourcompany.com
-GITEA_TOKEN=xxxx
-```
+On the admin "System Settings → Platform Management → Platform Connections" page, fill in the platform's URL and token (stored in the `ci_platform_connections` DB table; sensitive fields are AES-256-GCM encrypted).
 
 Set `git_platform` to `gitlab` or `gitea` in the mapping.
 
@@ -612,10 +752,50 @@ Chinese (`zh_CN`) and English (`en`).
 
 ### Q: How to add a new language?
 
-1. Add the language code to `SUPPORTED_LOCALES` in `config/AppConfig.php`
-2. Create a new language directory under `lang/` (e.g., `lang/ja/`)
-3. Translate all keys in `messages.php`
-4. Add the corresponding language pack to `public/assets/i18n.js`
+Using Japanese (`ja_JP`) as an example, you need to modify 4 places:
+
+**1. Register the language in the backend — `src/Service/I18nService.php`**
+
+```php
+// Line 31: which locale directories to load
+$locales = ['zh_CN', 'en', 'ja_JP'];
+
+// Line 73: available locales list
+return ['zh_CN', 'en', 'ja_JP'];
+
+// Line 89: URL param ?lang= whitelist
+if (in_array($queryLang, ['zh_CN', 'en', 'ja_JP'])) {
+
+// Accept-Language auto-detection (optional): add after line 97
+if ($lang === 'ja') return 'ja_JP';
+```
+
+**2. Create the language file — `lang/ja_JP/messages.php`**
+
+Copy the full structure of `lang/zh_CN/messages.php` and translate the values into Japanese. **Keys must be identical to the Chinese/English versions** — otherwise `__.t(key)` on the frontend returns the raw key (no fallback to Chinese).
+
+**3. Register the language mapping in the frontend — `public/assets/i18n.js`**
+
+```js
+const LANGS = { 'zh-CN': 'zh_CN', 'en': 'en', 'ja': 'ja_JP' };
+```
+
+The key is the frontend language identifier (e.g., `ja`), the value is the backend locale directory name (e.g., `ja_JP`).
+
+**4. Add the option to page language selectors — 3 HTML templates**
+
+In each page's language `<select>`, add:
+
+```html
+<option value="ja">日本語</option>
+```
+
+Pages to modify:
+- `templates/admin.html` — login page + top bar (2 places)
+- `templates/index.html` — landing page
+- `templates/swagger.html` — OpenAPI docs (has its own `switchLang()` function, needs separate handling)
+
+> **Note:** `swagger.html` uses its own `switchLang()` + `data-t` attribute system, not `__.i18n`, so it must be handled separately. The `/api/i18n/{locale}` route takes a dynamic parameter, so new locales are automatically available — no route changes needed.
 
 ### Q: Does i18n affect the API?
 
@@ -623,4 +803,4 @@ No. API responses always return raw data. i18n only affects the frontend UI and 
 
 ---
 
-*Document version: v2.7.0 | Last updated: 2026-08-31*
+*Document version: v2.10.0 | Last updated: 2026-10-17*
