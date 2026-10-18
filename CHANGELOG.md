@@ -1,191 +1,313 @@
 # Changelog
 
-## v2.8.4 (2026-09-20)
-- **Image Tag column for pull records** — Pull-type build records (jobs list / pipelines) gain an "Image Tag" column, projected from the harbor-scan writeback success onto `ci_pipeline_artifacts`.
-- **Log-derived tag fallback** — When the canonical artifact tag has not been written back yet, the build log is lazily parsed to derive the image tag using configurable keywords (multi-keyword, `|`-separated). The result is cached in `ci_pipeline_build_log` (`source='log'`) together with the canonical identity (`provider` / `project_id`) and Harbor `repository`, so it can be promoted later without re-resolving the provider.
-- **Tag backfill cron** — New `cli/backfill-pipeline-tags.php` and `PipelineTagService::backfillTagsFromBuildLog()` promote log-derived tags into the canonical `ci_pipeline_artifacts`, but only after Harbor explicitly confirms the tag exists; existing canonical tags are never overwritten, and an unreachable Harbor / empty repository or tag are skipped safely. Gated by a new `backfill_tag_enabled` switch (default off).
-- **Platform-config consolidation** — The tag-related settings (log keyword, stale-tag cleanup, backfill) moved from `/api/admin/build_mode` to the `ci.system`-gated `/api/admin/platform_config` endpoint, which now also accepts `PUT`.
-- **Configurable tag-cron intervals** — The `tag-cleanup` / `tag-backfill` supervisor loops read `TAG_CLEANUP_INTERVAL` / `TAG_BACKFILL_INTERVAL` (seconds, defaults 3600 / 1800) from the container environment, so both schedules are tunable without rebuilding.
-- **Image-tag re-parse** — Failed pull records whose tag was derived from the build log now expose a ↻ re-parse action that force-resolves the tag (bypassing the cache), fixing the "wrong previous-build tag" mismatch when the harbor-scan writeback missed.
-- **Non-blocking platform-version detection** — The platform-versions page now renders the config table instantly and probes Harbor / Jenkins versions in a separate request, so a slow or unreachable platform no longer freezes the page.
-- **Platform-config tag cards** — The three tag settings (stale cleanup / log backfill / log keyword) are split into three side-by-side cards with compact left-aligned toggles.
-- **Versioning** — `APP_VERSION` bumped to 2.8.4; OpenAPI `version` synced (CN/EN).
+## v2.10.0 (2026-10-17)
 
-- **Config env files renamed to `*.env`** — Base config `config/.env` becomes `config/app.env`; environment/local overrides are unified to `config/app.env.{APP_ENV}` (`app.env.production` / `app.env.staging` / `app.env.local`). All six loader sites (Bootstrap + bin/cli scripts), `docker-compose.yml`, `.gitignore`, `.dockerignore`, `phpstan.neon.dist` and docs are updated so every config file ends in `.env`. Templates rename accordingly: `config/.env.example` → `config/app.env.example`, `config/.env.staging` → `config/app.env.staging`. PHPStan analysis now also covers the `bin/` and `cli/` paths.
-- **Harbor version-probe diagnostics** — `HarborService` emits a debug log line per probed version candidate and an aggregated warning when all probes fail, making an unreachable or wrongly-credentialed Harbor far easier to spot in container logs.
+- **Added**
+  - Platform connections and the OIDC/SSO client whitelist are stored in the database and managed from two new admin pages; credentials are stored encrypted and never returned in plaintext.
+  - Build mode covers standalone CI only; each Git platform's built-in CI has its own enable switch, migrated automatically from the old combined format.
+  - GitHub Actions is available as a pull-mode CI source, including discovery and build mode.
+  - Bitbucket and GitCode are supported as custom Git platforms.
+  - Pull-mode CI failures are returned by HTTP semantics: resource not found (404), service unreachable (502), service unavailable (500); API-token calls follow the same semantics.
+  - Auto-discovery reports success / partial failure / total failure and names the platforms that failed.
+  - Platform connection cards are collapsed by default and expand on click.
+- **Fixed**
+  - Hosting type is derived from the base-URL domain, so the hosted GitLab service is no longer labelled self-hosted.
+  - An unreachable Harbor, Git platform or Jenkins is reported as unreachable instead of "no data", "no branches" or "job not found".
+  - For API-token calls, "resource not found" and "service unavailable" are no longer flattened into 502.
+  - Switching a platform's CI off demotes its active mappings to pending, so re-enabling does not silently resurrect them.
+  - Build-record load failures show the backend reason instead of a bare status code, and a failed auto-refresh keeps the existing table.
+  - The scanning notice no longer disappears after a few seconds, and consecutive notices no longer overwrite each other.
+- **Improved**
+  - nginx, php-fpm and the scheduled worker run as separate containers, so the web tier scales independently.
+  - A distributed lease lock keeps each scheduled job to a single instance across replicas, and schema creation on cold start is mutually exclusive.
+  - Two offline migration scripts move connection and OIDC settings from env into the database without overwriting existing values.
+  - The seed-account warning fires only when the first-login password change is still pending.
+  - A Kubernetes reference manifest is included.
+
+## v2.9.0 (2026-10-15)
+
+> **⚠️ Breaking change — v2.9.0 is a major release and is not backward-compatible with earlier versions.** Before upgrading, see the CI↔CD version correspondence in the [Admin Manual](ADMIN_MANUAL.md).
+- **Added**
+  - Deploy logs are read from CD over HTTP instead of the shared view; when CD cannot serve them the page degrades to a placeholder.
+  - A narrow contract endpoint lets an integrated service ask whether it is enabled and which provisioning mode applies; an unknown service name (404) is distinct from "not enabled".
+  - Git tags are available as build refs, alongside the existing branch list.
+  - Integrated-service enablement is a contract: enabling issues a scope-limited token, disabling freezes the existing credential and only revocation voids it.
+  - API-token scopes can be edited without reissuing the token.
+  - OIDC support for CD: account ownership is decided per client, the cd client is registered, access tokens are stored as digests, and role permissions can be queried.
+  - Column drift against the schema is detected, and safe widening is applied automatically.
+- **Fixed**
+  - CD no longer falls back to reading the shared contract table: an unreachable or unauthorized contract is 503, never silently "not enabled".
+  - CI-owned tables are unified under one prefix with in-place renames; backups taken before the rename stay restorable, and a backup mixing both names is rejected.
+  - Indexes are identical across auto-migrate and the manual init scripts; driver-specific index syntax and column widths were aligned.
+  - The log-center loading indicator no longer stays on screen next to the degraded placeholder.
+  - Token lifetime reporting matches the real access-token TTL; the OIDC issuer must be set explicitly behind a reverse proxy.
+  - The enable dialog no longer shows HTML tags as text.
+  - OpenAPI documents the two log endpoints that were missing and unifies the path parameter.
+- **Improved**
+  - The Grafana SSO client was removed.
+  - Documentation covers joint CI+CD deployment variables and bare-metal deployment; table references converge across manuals.
+
+## v2.8.9 (2026-10-11)
+
+- **Added**
+  - Schema creation is an explicit choice: automatic by the application account, or manual with a migration CLI that a pipeline can run with a privileged account.
+  - A migration dry-run previews pending tables and columns without writing, sharing one fact source with the real run and needing no DDL privileges.
+  - A public health probe reports database reachability and version state, answering 503 when the database is unreachable.
+  - Passwords can use argon2id in addition to bcrypt; existing hashes keep verifying without migration.
+  - The admin panel shows whether schema creation is automatic or manual.
+- **Fixed**
+  - Static assets are no longer served as immutable for 30 days, so an upgrade no longer leaves the browser running stale JS/CSS.
+  - The admin table list probed one table fewer than the database has, and the omission could not be detected; the list is now asserted against the real table set and checked at runtime.
+  - Rolling back no longer narrows system-role permissions; partial seed failures fail fast and are audited instead of half-seeding.
+  - Version transitions and downgrades are audited, with dedupe keyed per channel so bootstrap and explicit migrations stay separately visible.
+  - Schema-version lookups use bound parameters.
+  - The health probe distinguishes "database unreachable" from "schema not yet current", so a rolling upgrade no longer pulls every replica.
+- **Improved**
+  - The container drops all capabilities and re-adds only those it needs; the local env override file is no longer baked into the image.
+  - The legacy base64 docs token is disabled by default.
+  - Front-end DOM output is escaped, and CI workflows declare minimum permissions.
+  - User manuals gained full walkthroughs for image tags, log settings and the admin pages.
+
+## v2.8.8 (2026-10-05)
+
+- **Added**
+  - Three read-only audits in the admin log center: operation logs, deploy logs and API access logs, each with its own permission.
+- **Fixed**
+  - Connection-level failures to Jenkins / GitLab / Gitea / Harbor return 502 instead of 500, so "downstream unreachable" is distinguishable from an internal failure.
+  - Mapping management: Git platforms without a native CI are discoverable, mappings of disabled providers stay listed instead of vanishing, Jenkins platform identification no longer mislabels same-host/different-port repositories, and dedup covers all built-in providers.
+  - API access-log file and database writes are controlled by one switch.
+- **Improved**
+  - PHPStan raised to level 8; admin sidebar grouped, mobile layout and table headers polished.
+
+## v2.8.7 (2026-10-03)
+
+- **Fixed**
+  - The database login path compares the root account case-insensitively, so a mixed-case root account is no longer treated as a normal user.
+
+## v2.8.6 (2026-09-23)
+
+- **Added**
+  - Tag cleanup and tag backfill can be triggered from the admin panel, with the same safety rules as the scheduled jobs.
+- **Fixed**
+  - Environment override files take effect again; keys already present in the base file were silently dropped.
+- **Improved**
+  - Documentation and screenshots synced back onto the mainline; `API_Documents.md` renamed to `API_Reference.md`.
+
+## v2.8.5 (2026-09-22)
+
+- **Added**
+  - Distributed deployment: the scheduled jobs are separated from the stateless web layer, with a lease lock so each job runs at most once across replicas.
+
+## v2.8.4 (2026-09-20)
+
+- **Added**
+  - Pull records show an image tag column; when the canonical tag is missing it is derived from the build log and can be backfilled on a schedule.
+  - Tag settings moved to the platform-config endpoint, and both tag schedules are configurable.
+  - A failed pull record whose tag came from the log can be re-parsed.
+- **Improved**
+  - Platform-version probing no longer blocks the page, and tag settings are split into three cards.
+  - Config files use the `.env` suffix; Harbor version probing logs one line per candidate.
 
 ## v2.8.3 (2026-09-20)
-- **System Settings panel** — The single "System Info" menu becomes a "System Settings" dropdown with two sub-pages: **Platform Config** and **System Info**. It hosts the "Enable stale tag cleanup" toggle (moved from Build Mode). Added a new `GET /api/admin/platform_config` endpoint.
-- **Data Management panel** — The "System Info" sub-page is upgraded to "Data Management", split into two cards: **System Info** and **Database**. Added a **Backup Database** button (super_admin only): supports sqlite / mysql, backup only, no restore.
-- **Build Mode page** — Removed the "Select All" checkbox and made the two config cards span the full row; the label is unified to "Build Mode".
-- **Dark theme** — Added a 🌙/☀️ theme toggle to the topbar; the whole admin panel now has a dark theme with color corrections.
-- **Operation log** — Added an "Operation Log" feature: every write operation is recorded into the log. Added the `ci_operation_logs` table with 3 indexes, aligned with the in-app `ensureTables()` DDL.
-- **Logging gating** — Fixed `APP_DEBUG` to act as the gate for logging output.
-- **Versioning** — `APP_VERSION` bumped to 2.8.3; OpenAPI `version` synced.
+
+- **Added**
+  - System settings panel with platform config and system info pages; data management with a database backup action (super_admin only).
+  - Operation log records every write operation.
+  - Dark theme with a topbar toggle.
+- **Fixed**
+  - `APP_DEBUG` gates log output as intended.
+- **Improved**
+  - The build-mode page drops the "select all" checkbox and spans the full row.
 
 ## v2.8.2 (2026-09-18)
-- **Gitea Actions as a third CI source** — Added the `gitea_ci` build provider backed by Gitea Actions (`GET /api/v1/repos/{owner}/{repo}/actions/runs`), with graceful degradation when the Actions API is unavailable on older Gitea. Auto-discovery now scans Gitea repos (`/api/v1/user/repos`) and emits `build_provider=gitea_ci` mappings.
-- **Gitea Actions API completeness** — `trigger` (workflow_dispatch with `return_run_details`), `retry` (rerun), `cancel`, and job logs now use the Gitea 1.27 Actions endpoints; the platform-versions page additionally shows the detected Jenkins server version (hidden when Jenkins is unconfigured).
-- **Build mode is now multi-select** — The single `build_mode` enum (`jenkins`/`gitlab_ci`/`both`) is replaced by an enabled-provider set (comma-joined, e.g. `jenkins,gitlab_ci,gitea_ci`); legacy `both`/single values are lazily mapped on read. The admin "Configure Mode" page renders checkboxes (Jenkins / GitLab CI / Gitea Actions + Select All) and only shows configured CIs; unchecking a CI demotes its active mappings to Pending.
-- **Cross-source auto-discovery dedup generalized** — The `normalizeRemote`-based dedup now spans the whole enabled set, so one repository stays active under a single CI (Jenkins↔GitLab / Jenkins↔Gitea share an address; GitLab↔Gitea are distinct platforms).
-- **Unified build-status enum** — Added the shared `BuildStatus` enum that normalizes the native statuses of Jenkins / GitLab CI / Gitea Actions / custom_push into one vocabulary (`success`/`failed`/`unstable`/`canceled`/`running`/`pending`/`manual`/`skipped`/`unknown`); Jenkins `UNSTABLE` stays a distinct `unstable` and GitLab `manual` stays a distinct `manual`, with matching front-end badge colors. Covered by the new `BuildStatusTest` regression tests.
-- **`/api/main/jobs/list` multi-provider fix** — Removed the Jenkins-first short-circuit that returned only live Jenkins jobs (dropping gitlab_ci/gitea_ci) whenever Jenkins was enabled; the endpoint now merges the active-mapping `job_name`s of the other enabled providers (deduplicated).
-- **Build-records RBAC permissions** — Added three permissions: `ci.build-records` (top-level menu) with `ci.build-records.pull` / `ci.build-records.push` (pull / push read-only sub-views), seeded via `DEFAULT_PERMISSIONS` / `IMPLIED_PERMISSIONS` / `DEFAULT_ROLES`; implied rules `pull/push → ci.build-records` and `ci.mapping.edit → ci.build-records.pull` (keeps the mapping page's "Copy Pipeline ID" working). Pull-record read endpoints (`/api/build/jobs/list`, `/pipelines`, `/pipelines/{id}`, `/logs/{id}`, `/pipelines/{id}/logs`) and push records (`/api/admin/custom_builds`, previously gated by the wrong `ci.mode.edit`) now enforce `requirePermission` on the backend; the `build.read` scope maps to `ci.build-records.pull` so CD service accounts reading pull records are not 403'd; the `viewer` read-only role seed grows from 8 to 11 keys.
-- **LDAP config completion** — `config/settings.php` gains `LDAP_ATTRS` (comma-separated attributes read back after login, default `uid,cn,mail,dn`, extensible per directory schema e.g. `email`/`sAMAccountName`); `.env.example` and the admin manual's Appendix A now document `LDAP_ATTRS` and the LDAPS self-signed-cert OpenLDAP pass-through vars `LDAPTLS_CACERT` / `LDAPTLS_REQCERT`.
-- **Operation-log audit** — New append-only `ci_operation_logs` table and `OperationLogRepository` record every backend write operation and login event (login / login_failed / login_locked / logout / change_password, mapping + platform-version + build-mode changes, user / role / permission / implied-rule / API-token CRUD, and build trigger / retry / cancel) with actor, operator type (`admin` vs `api_token`), target, detail JSON, IP, and result. A new `GET /api/admin/operation_logs` endpoint (gated by the `ci.operation-logs` permission, covered by the super_admin `*` wildcard) serves paginated + filterable logs to a new admin "操作日志" tab. Audit rows are append-only and write failures never break the primary operation.
-- **Log level decoupled from environment** — Log verbosity is gated solely by `APP_DEBUG` (`true` → `debug`, `false` → `info`), so production keeps `info`/`warning`/`error` diagnostics while filtering only debug noise.
-- **Health-probe retry** — `/api/health` probes (Jenkins / Git / Harbor) now retry once (0.5s) on transient network errors so a momentary blip no longer flips the dashboard reachability status.
-- **Versioning** — `APP_VERSION` bumped to 2.8.2; OpenAPI `version` synced (CN/EN).
+
+- **Added**
+  - Gitea Actions as a third CI source, with trigger / retry / cancel / job logs and discovery.
+  - Build mode accepts multiple providers; auto-discovery dedup spans the whole enabled set.
+  - A shared build-status vocabulary normalizes the native statuses of all providers.
+  - Operation-log auditing with a paginated admin endpoint.
+  - LDAP attribute configuration.
+- **Fixed**
+  - The job list merges all enabled providers instead of returning Jenkins jobs only.
+  - Build-record reads are permission-gated, and CD service accounts can read pull records.
+- **Improved**
+  - Log verbosity is gated by `APP_DEBUG`; health probes retry once on transient network errors.
 
 ## v2.8.1 (2026-09-13)
-- **X-Forwarded-For spoofing closed** — Client IP resolution no longer trusts `X-Forwarded-For` just because the peer is loopback. The new `TRUSTED_PROXY_HOPS` setting (default `0`): at `0` only `REMOTE_ADDR` is used and XFF is ignored; when the peer is loopback/private/link-local and hops is positive, the real IP is taken from the **rightmost** XFF entry by hop count. Applies to both `/api/admin/login` and `/oauth/authorize`; without this, a forged XFF could bypass the login lockout bucket.
-- **Login lockout shared with CD** — Login-failure accounting (5 failures / 15 minutes, keyed `login_fail_` + md5(ip:lower(username)) in the `cache` table) is now semantically identical to Devops-Glue CD, so both front doors lock by the same identity.
-- **RBAC service-account boundaries tightened** — `/api/rbac` user update/delete now only operates on accounts whose `systems` contains `cd` (403 otherwise); `verify-password` rejects `root` / `super_admin` and non-CD accounts and enforces its own rate limit (5 failures / 15 minutes per IP + username, HTTP 429).
-- **Stored-link XSS hardening** — Build `log_url` / `web_url` rendered in the admin panel now pass a scheme allowlist: only http(s) and same-site relative URLs are accepted; `javascript:` / `data:` / vbscript and protocol-relative `//host` links are dropped.
-- **Docker Compose credential hardening** — The mysql service separates `MYSQL_ROOT_PASSWORD` from the application account (`MYSQL_USER` / `MYSQL_PASSWORD`); `DB_PASS` and `DB_ROOT_PASS` have no defaults; when either is empty an `env-check` preflight container prints bilingual (Chinese/English) guidance and aborts startup instead of compose's native English `${VAR:?}` error. `database/mysql_init.sql` is mounted into `/docker-entrypoint-initdb.d` for first-boot table creation. Existing volumes keep their old credentials — see the SQL note in `docker-compose.yml`.
-- **Hardcoded smoke-test password removed** — `tests/smoke_test.php` no longer falls back to the built-in `root123456`; the login password must be supplied via the `TEST_LOGIN_PASS` environment variable and the script exits with usage guidance when it is missing.
-- **English locale typo** — Restored `user.cannot_promote_admin` to "Cannot promote user to admin".
-- **MySQL healthcheck fixed for mysql:8.4** — The official `healthcheck.sh` does not exist in the 8.4.11-el9 image (`exec: healthcheck.sh: executable file not found in $PATH`), so the mysql healthcheck now uses the bundled mysql client for a real authenticated TCP check: `MYSQL_PWD` is passed via env (no password on the command line), `-h127.0.0.1` forces a real TCP connect, and `SELECT 1` requires real authentication (avoids `mysqladmin ping` returning 0 on Access denied). `start_period` is reduced to 60s (first boot only; steady-state detection stays interval×retries=50s). A stale mysql-data volume whose root password no longer matches `MYSQL_ROOT_PASSWORD` fails this check permanently (unhealthy) — that is a volume issue, not a check issue.
-- **supervisord tag-cleanup runs as www-data** — The `tag-cleanup` supervisor program now drops privileges to `www-data` (same as php-fpm), so it can no longer create the sqlite DB file as root and trip `attempt to write a readonly database` on the web side after a container rebuild; root-owned DB files from previous runs still need a one-off `chown`.
-- **Dockerfile php-fpm runtime hardening** — `/run/php` is chowned to `www-data` and the stock `zz-docker.conf` overlay is removed so the custom unix socket and `clear_env = no` are not overridden by the default pool config.
-- **Bilingual env-file comments** — Comments in `config/.env.example` and the tracked root `.env` were converted to a "default English (Chinese)" bilingual style; both files now state in-file that in Docker mode the repo-root `.env` overrides `config/.env` for `DB_*` / `HARBOR_*` (immutable dotenv only fills keys missing from the OS environment).
-- **Versioning** — `APP_VERSION` bumped to 2.8.1; OpenAPI `version` synced (CN/EN); the landing-page footer now shows a dynamic `version:v2.8.1` rendered server-side from the constant (auto-tracks the release, matching the Devops-CD footer).
+
+- **Fixed**
+  - Forged `X-Forwarded-For` headers can no longer spoof the client IP or bypass the login lockout; the trusted-proxy hop count is configurable.
+  - Login lockout semantics match Devops-CD; RBAC service-account operations are restricted to cd accounts and rate-limited.
+  - Rendered build links are restricted to http(s) and same-site URLs.
+  - MySQL healthcheck works on mysql:8.4; the tag-cleanup job drops privileges; php-fpm runtime directory ownership fixed.
+  - The hardcoded smoke-test password was removed; an English locale typo restored.
+- **Improved**
+  - Compose separates root and application database credentials with a preflight check; env-file comments are bilingual; the landing-page footer shows the version.
 
 ## v2.8.0 (2026-09-09)
-- **Admin identity normalization** — Usernames are normalized consistently before creation, lookup, and update, so mixed-case names no longer create separate logical identities across the admin APIs.
-- **Deployment-specific admin email seed** — The root admin fallback email is now generated from the deployment hostname instead of a single shared `admin@example.com`, avoiding cross-deployment collisions while still filling the SSO email field for first-time bootstrap.
-- **Release Data Plane groundwork** — Added canonical `PipelineIdentity` (`provider`, `project_id`, `pipeline_iid`) and a 1:1 `ci_pipeline_artifacts` table.
-- **`ci_pipeline_tags` removed** — The legacy `ci_pipeline_tags` table is dropped on schema upgrade (migrate-then-drop): existing rows are migrated idempotently into `ci_pipeline_artifacts`, then the legacy table is dropped. All reads and writes now use `ci_pipeline_artifacts` exclusively.
-- **Event ordering** — Older custom-push reports and older artifact source timestamps can no longer overwrite newer canonical facts.
-- **Atomic successful report** — Custom-push success + artifact are committed together when Glue owns the transaction.
-- **Version correspondence** — Devops-Glue API v2.8.0 maps to Devops-Glue CD v1.5.1.
+
+- **Added**
+  - Canonical pipeline identity with a 1:1 artifact table; the legacy tag table is dropped after its rows are migrated.
+- **Fixed**
+  - Admin usernames are normalized consistently, so mixed-case names no longer create separate identities.
+  - The seed admin email is derived from the deployment hostname instead of one shared value.
+  - Older reports and older timestamps can no longer overwrite newer facts; a successful custom-push report commits atomically.
+- Version correspondence: API v2.8.0 ↔ Devops-CD v1.5.1.
 
 ## v2.7.2 (2026-09-09)
-- **Custom Push SSRF hardening** — The server-side `log_url` proxy fetch now validates the URL before retrieving it: scheme restricted to http/https, an optional `CUSTOM_PUSH_LOG_ALLOWED_HOSTS` host allowlist, and a mandatory IP-range blocklist (loopback, link-local including cloud metadata, multicast, broadcast/reserved, unspecified). Hostnames resolve to both A and AAAA records and every resolved IP is checked, closing DNS-rebinding and IPv6-only bypasses; redirects are disabled so a 302 can't reroute the fetch to a blocked address.
-- **Terminal-state monotonicity for Custom Push** — A `success` report is now irreversible: a late `failed`/`aborted` report for the same pipeline is rejected, while `failed`/`aborted` → `success` still upgrades. This keeps `ci_custom_builds` consistent with the already-written `ci_pipeline_tags` entry.
-- **scan-sync pipeline identity** — `pipeline_iid` and `sha` must now be provided together (a partial identity returns HTTP 400) instead of splicing half an identity with the latest pipeline; the legacy fallback (both omitted → latest pipeline) is preserved. The latest-pipeline lookup uses the canonical project id (numeric `project_id` for GitLab CI, `job_name` for custom_push).
-- **Report tag-write consistency** — The `ci_pipeline_tags` write is no longer silently swallowed: on failure `report` returns HTTP 500 so the CI retries (idempotent — success→success overwrite is still allowed), instead of returning success while the deployment-facing tag is missing.
-- **Tag query alias merge** — `/api/build/{path}/tag` now merges entries under the `job_name`/`current_path` aliases, matching `tagsList`, so querying by either key no longer misses tags.
-- **Docker env consolidation** — `docker-compose.yml` now reads `config/.env` instead of the tracked root `.env`; the Docker-only `DB_HOST=mysql` override lives in the service `environment` block, and the committed root `.env` (which held real credentials) is removed and added to `.gitignore`.
-- **Versioning** — `APP_VERSION` bumped to 2.7.2; OpenAPI `version` synced (CN/EN).
+
+- **Fixed**
+  - Custom-push log URLs are validated before fetching: scheme and host restrictions, blocked IP ranges, DNS-rebinding and redirect protection.
+  - A successful custom-push report is final; scan-sync requires a complete pipeline identity; a failed tag write returns an error so the caller retries.
+  - Tag queries merge the job-name and path aliases, so querying by either key returns the same tags.
+- **Improved**
+  - Compose reads the config env file; the committed root env file with real credentials was removed and ignored.
 
 ## v2.7.1 (2026-09-06)
-- **Session token never in URLs** — The docs entry points (home menu, admin SPA, `goToDocs`) now navigate to `/api/docs` without appending `?token=`; the standalone `/api/docs/login` route, `MainController::docsLogin()` and `templates/swagger-auth.html` were removed. `/api/docs` (a pure UI shell with no business data) is now served lightly, while `/api/openapi.json` and Try-it-out stay server-side authenticated. When unauthenticated, the page shows an embedded login form in place (URL unchanged) and, after a successful login, writes the shared sessionStorage keys and initializes Swagger UI in the same page. Legacy tokens in the URL / hash are still honored but only injected into the `Authorization` header.
-- **Front-end output escaping** — Version strings on the monitor page, role names, permission labels and `js()` output are now escaped via `esc()` / HTML entities, closing the remaining DOM-injection gaps.
-- **Login rate limiting on OAuth** — `/oauth/authorize` now enforces the same IP + username failure limit as `/api/admin/login` (5 attempts / 15 minutes, HTTP 429 while locked), so the OAuth page can no longer be used to brute-force admin credentials; `X-Forwarded-For` is trusted only for loopback clients to prevent spoofing.
-- **Documentation** — README and Admin Manual version titles bumped to v2.7.1; the Admin Manual gains section 8.1 (external LDAP / AD logins) plus the LDAP block in Appendix A — LDAP shipped since v2.6.3 but was never covered in the manual; the API documents filled their gaps (public `/.well-known/*` endpoints, `/api/admin/custom_builds`, the user password / status endpoints, and the RBAC and Dashboard modules); a Chinese / English Documentation Contributor Guide was added and linked from both READMEs.
-- **Versioning** — `APP_VERSION` bumped to 2.7.1.
+
+- **Fixed**
+  - Session tokens no longer appear in URLs; remaining admin output is escaped.
+  - OAuth login is rate-limited like the admin login, so it can no longer be used to brute-force credentials.
+- **Improved**
+  - Documentation covers LDAP, the previously undocumented endpoints, and adds a contributor guide.
 
 ## v2.7.0 (2026-08-31)
-- **Viewer read-only role** — New `viewer` built-in system role (is_system, non-deletable) seeded with 8 read-only keys: 6 CD (build results / deploy records / resource monitor / app resources / system resources / approval center) + 2 CI (user list / permission list). Deliberately excludes write keys (`cd.image-registry`, `ci.manage`, `cd.deploy.approve`, etc.) and never expands implied rules, preventing privilege escalation via `cd.build-manage → ci.trigger`.
-- **CD user read/write API** — New `/api/rbac/*` (7 endpoints: create / read / update / delete / verify-password / role catalog) for the CD service account to integrate via API token, reusing the `rbac.user.write` scope; read endpoints never return `password_hash`, verify-password returns only a boolean, so bcrypt hashes never leave Glue.
-- **Role existence validation** — User create/update now verifies the role exists in the `roles` table, returning 400 `user.role_not_found` otherwise, preventing dangling role names that would load zero permissions.
-- **System role description seed** — `roles.description` for `super_admin` / `viewer` is seeded from `DEFAULT_ROLE_DESCRIPTIONS` (超级管理员 / 只读), consumed by the CD role catalog as the display name.
-- **Role display name i18n-first** — The admin role list now prefers i18n (`user.role_{name}`) and falls back to description → role name, so custom roles without a translation no longer show the raw i18n key.
-- **Approval-center permissions** — New `cd.approval-center` (top-level menu) and `cd.deploy.approve` (approve/reject action) keys, with the implied rule `cd.deploy.approve → cd.approval-center`.
-- **Build project/tag endpoints** — New `GET /api/build/projects` (active mappings + latest tag per project, for CD listing/deploy resolution) and `GET /api/build/{path}/tags` (paginated tag list).
-- **Git remote normalization fix** — dash vs slash are distinct Jenkins job identities (`java-registry` top-level job vs `java/registry` folder job); mapping matching no longer conflates them.
-- **Custom Push log URL** — Build detail now returns the `log_url` field.
-- **API token scope language** — Scope labels now follow the current language, so the English UI no longer shows backend-default Chinese.
-- **Version correspondence** — Devops-Glue API v2.7 maps to Devops-Glue CD v1.5.
-- **Versioning** — `APP_VERSION` bumped to 2.7.0; OpenAPI `version` synced (CN/EN).
+
+- **Added**
+  - Built-in read-only `viewer` role with read-only permissions only.
+  - CD user read/write API for service accounts; bcrypt hashes never leave Glue.
+  - Approval-center permissions.
+  - Build project and tag endpoints for CD listing and deploy resolution.
+- **Fixed**
+  - Role names are validated on user create/update, so a dangling role no longer silently loads zero permissions.
+  - Role display names fall back to description or role name instead of showing a raw translation key.
+  - Dash and slash are treated as distinct Jenkins job identities; API-token scope labels follow the UI language.
+- Version correspondence: API v2.7 ↔ Devops-CD v1.5.
 
 ## v2.6.4 (2026-08-25)
-- **Prepared-statement hardening** — MySQL connections now disable emulated prepares (`PDO::ATTR_EMULATE_PREPARES = false`) and use server-side native prepares, removing the injection surface introduced by the emulation layer's own quoting; applied to both connection sites (`config/container.php` and `Service/Database.php`).
-- **Error-handler status-code guard** — The default error handler now range-checks Slim `HttpException` status codes against 400–599, falling back to 500 when out of range (e.g. a bare `HttpException` with code 0), preventing `withStatus(0)` from throwing a second exception *inside* the error handler and blanking the page.
-- **Git remote normalization fix** — Fixed parsing of `ssh://user@host:port/path` remotes: the old logic folded the port number into the repository path (`2222/org/repo`), so the same repository reached over https and over ssh normalized to two different canonical keys and broke CI→CD chain matching. Both now yield `org/repo`.
-- **User-update existence check** — `updateUser()` now verifies the user exists before the UPDATE and raises explicitly when it does not, instead of silently updating nothing. Existence is determined by a dedicated query rather than `rowCount()` (on MySQL `rowCount()` reports *changed* rows, not *matched* rows, so re-submitting identical values falsely reports 0), matching `setStatus()` behavior.
-- **Logging observability** — `Helper\Log` is now a singleton, so recording an exception no longer reloads the config and rebuilds the Logger on every call; the previously silent `catch` blocks in `Database::ensureIndexes()` and `TokenService::validate()` now log, so index-creation failures and database errors during token validation are no longer swallowed.
-- **API token capabilities** — The API-token list now exposes a `capabilities` field that expands abstract scope keys into the concrete endpoints/operations they unlock (e.g. `build.report` → `scan-sync` / `commit-status` / `report`), so what a token can actually call is visible at a glance.
-- **Git remote path extraction refactor** — New `App\Helper\GitRemote::extractPath()` unifies GitLab subgroup path extraction (`group/sub/repo`), replacing the four duplicated regexes that kept only the last two segments; `ssh://` URLs with a port no longer leak the port into the path, so branch/tag dropdowns and commit-status write-back stop 404-ing on subgroup projects.
-- **SSO email** — The seeded super-admin account now always gets an email: a real one via the optional `ADMIN_EMAIL` env var, or a placeholder `admin@example.com` by default (editable in the admin UI). This keeps OIDC/OAuth `email_verified` at `true` and avoids downstream SSO clients that require a verified email rejecting the account. Existing DBs are backfilled only when the email is empty or still the placeholder, never overwriting an admin-edited email.
-- **Scan state decoupled from write-back** — The `scan-sync` endpoint now separates `scan_state` (Harbor vulnerability scan result) from `commit_status.success` (Git platform write-back result), so a write-back failure no longer corrupts the scan result; the Gitee write-back failure message is sanitized and the raw exception goes to server logs only.
-- **Versioning** — `APP_VERSION` bumped to 2.6.4; the OpenAPI `version` field, which had lagged at 2.6.2, is realigned to 2.6.4 (both CN and EN specs).
+
+- **Added**
+  - The API-token list shows which endpoints and operations each scope unlocks, so what a token can do is visible at a glance.
+  - The seeded super-admin account always gets an email: a real one from configuration, otherwise a placeholder that can be edited in the admin UI. Existing accounts are backfilled only when the email is empty or still the placeholder.
+- **Fixed**
+  - SSH repository addresses with a port were normalized wrongly: the port leaked into the repository path, so the same repository reached over HTTPS and over SSH became two different projects and broke CI→CD chain matching.
+  - GitLab subgroup projects (`group/sub/repo`) resolved to the wrong path, so branch/tag dropdowns and status write-back failed with 404.
+  - Updating a non-existent user silently did nothing; it now fails explicitly.
+  - Index-creation failures and database errors during token validation were swallowed silently; they are now logged.
+  - A failed status write-back polluted the Harbor scan result, and the Gitee write-back failure exposed the raw exception to the caller.
+  - An invalid status code in the error handler threw a second exception and blanked the page; it now falls back to 500.
+- **Improved**
+  - MySQL connections use server-side native prepared statements, removing the quoting weaknesses of emulated prepares.
+  - Logging no longer rebuilds the logger on every recorded exception.
 
 ## v2.6.3 (2026-08-24)
-- **LDAP login support** — Added PHP ext-ldap based LDAP authentication (zero new Composer deps): supports `user_dn_pattern` direct mode and `bind_dn + base_dn + user_filter` admin-search mode, LDAPS / StartTLS, and filter & DN escaping against injection.
-- **Auth chain integration** — `AdminAuthService` login order: local DB → LDAP → env fallback; a successful LDAP bind must map to a local account bound in `user_identities`, otherwise rejected (`auth.ldap_not_bound`); `ldap_bind_failed` / `ldap_user_not_found` both map to "wrong credentials".
-- **Identity binding table** — Added `user_identities` (globally unique on `provider_type + provider_uid`), supporting local / ldap multi-source binding; LDAP identities keep credential NULL, and login auto-refreshes email & raw_profile.
-- **admin_users structure expansion** — Added `id` (BIGINT/INTEGER auto-increment PK), `avatar_url`, `status` (1=active, 0=disabled), and `created_at`; fresh DBs get the full schema via `mysql_init.sql` / `sqlite_init.sql`, existing DBs get `avatar_url` / `status` / `created_at` via idempotent columnMigrations — the `id` PK requires manual migration by the deployer (a MySQL AUTO_INCREMENT PK column cannot be added idempotently via ALTER, and it touches the old username PK).
-- **User enable/disable (kick offline)** — Login checks `admin_users.status`, rejecting disabled (status=0) accounts; token validation re-checks account status so a disabled account's unexpired token is invalidated immediately. Admin user list gains a "status" column and enable/disable button (`PUT /api/admin/users/{username}/status`); root and self cannot be disabled.
-- **Timestamp semantics fix** — Creating a user writes only `created_at`; `updated_at` is written only on update.
-- **CD parity** — Devops_CD login and token validation now check `status` in sync (with column-existence fallback for old DBs), matching CI behavior.
-- **Config** — `config/settings.php` gains an `ldap` block (enabled / host / port / use_tls / use_ldaps / base_dn / bind_dn / bind_password / user_filter / user_dn_pattern / attrs / network_timeout), with `.env.example` examples; `APP_VERSION` bumped to 2.6.3.
-- **i18n** — CN/EN language packs add `auth.ldap_not_bound` and `auth.user_disabled`.
+
+- **Added**
+  - LDAP login: direct-bind mode and admin-search mode, LDAPS and StartTLS, with filter and DN escaping against injection. No new Composer dependency.
+  - Identity binding: one account can bind local and LDAP identities; LDAP identities store no credential and refresh email and profile on login.
+  - User enable / disable: a disabled account is rejected at login and its unexpired tokens stop working immediately. Managed from the admin user list; the root account and the current user cannot be disabled.
+  - User accounts gain avatar, status and creation-time fields. Fresh databases are created complete; existing databases gain the new columns automatically. Adding the auto-increment primary key requires a manual migration by the deployer.
+  - LDAP configuration block with documented examples.
+  - CN/EN language packs cover the LDAP and account-disabled messages.
+- **Fixed**
+  - Login order is now local → LDAP → environment fallback; an LDAP user without a bound local account is rejected, and LDAP bind failures and unknown users both report "wrong credentials".
+  - Creating a user also wrote the update timestamp; it is now written only on update.
+- **Improved**
+  - The paired CD system checks account status as well, staying compatible with older databases.
 
 ## v2.6.2 (2026-08-23)
-- **OIDC Provider upgrade** — Added an OIDC Provider (Discovery + JWKS + RS256 id_token), letting Jenkins / Harbor / GitLab log in with Glue accounts on top of OAuth2 (Grafana stays backward-compatible).
-- **OAuth secret fail-closed** — Rejects empty/whitespace OAuth client secrets outright, eliminating the empty-secret bypass.
-- **SSO documentation** — Unified OAuth2/OIDC single-sign-on docs (CN/EN); README/OpenAPI now list the SSO endpoints.
+
+- **Added**
+  - OIDC provider: discovery, JWKS and RS256 id_token, so Jenkins / Harbor / GitLab can sign in with Glue accounts.
+  - Single-sign-on documentation in CN/EN; README and the OpenAPI spec list the SSO endpoints.
+- **Fixed**
+  - An empty or whitespace OAuth client secret is rejected instead of being accepted as valid.
 
 ## v2.6.1 (2026-08-23)
-- **OAuth2 Provider** — Added an authorization-code OAuth2 Provider (`/oauth/authorize` + `/oauth/token` + `/oauth/userinfo`), enabling Grafana single sign-on with Glue accounts.
-- **Relationship dashboard read-only API** — Added read-only dashboard endpoints serving CI→CD chain data to Grafana panels; OAuth userinfo enhanced with additional user attributes.
-- **Account management enhancements** — super_admin can now edit their own profile; `admin_users` gains an `email` field.
-- **Expired tag cleanup** — Added expired-tag cleanup (admin toggle + read-time cleanup + scheduled CLI), unified writable directories to 755.
-- **Mapping key normalization** — custom_push record keys normalized to `job_name`, avoiding `project` fragmentation.
-- **Dependency tightening** — Pinned minimum PHP to 8.1, downgraded PHPUnit to ^10.5.
-- **DB fix** — Fixed SQLite default path overshooting by one directory level, preventing silent empty-DB creation outside the project.
+
+- **Added**
+  - OAuth2 provider: authorization-code authorize, token and userinfo endpoints, so external systems can sign in with Glue accounts.
+  - Expired-tag cleanup: admin toggle, cleanup on read, and a scheduled job.
+  - Super admins can edit their own profile; accounts gain an email field.
+- **Fixed**
+  - The default SQLite path pointed one directory level too high and silently created an empty database outside the project.
+  - Custom-push record keys were not normalized, splitting one project into several entries.
+- **Improved**
+  - Minimum PHP version is pinned to 8.1 and the test dependency was downgraded.
 
 ## v2.6.0 (2026-08-19)
-- **Custom Push CI (custom_push)** — Added a push-based CI build mode where users push build status, log URL, and image tags via their own CI scripts. Devops-Glue only stores metadata and does not participate in build execution.
-- **New API endpoint** — Added `POST /api/build/{path}/report` (terminal build result + image tag write-back in one call), reusing the `build.report` scope.
-- **Config-driven registration** — Custom CI instances are registered via the `build.custom_providers` array in `settings.php`, ready out of the box; enabling requires only a checkbox toggle in the admin panel.
-- **Orthogonal mode design** — `build_mode` (jenkins/gitlab_ci/both) and `custom_push_enabled` are independent switches, allowing any combination.
-- **Admin panel enhancements** — Added Custom_Push status card, auto-discovery scanning support, dropdown and mapping list adaptations.
-- **Database additions** — Added `ci_custom_builds` table for build metadata storage; `pipeline_iid` is an integer type.
-- **OpenAPI docs** — Completed OpenAPI spec for the new endpoint (CN/EN).
-- **Documentation updates** — API docs, admin manual, technical guide, architecture diagram, and FAQ all updated in sync.
-- **Version correspondence** — Devops-Glue API v2.6 ↔ Devops-Glue CD v1.4.
-- **Release update** — Bumped app version to v2.6.0.
-- **Refinements** — Push records pagination (Custom_Push_Log); disabled Custom_Push now demotes new custom_push mappings to Pending and filters them in every build mode; Harbor repository-vs-tag existence checks; topology flow direction git → build → harbor.
-- **Harbor version detection** — Detect the concrete Harbor version (`/api/v2.0/systeminfo`, anonymous-first with authenticated fallback); robot-account REST API support is decided by version (boundary v2.2.0) and shown on the admin "Platform API Version" page.
-- **Service version compatibility doc** — Added `Integrated-Service-Version-Compatibility.md` (CN/EN) covering Jenkins / GitLab / Gitea / Harbor version support and boundaries.
-- **CI-support accuracy** — FAQ, admin manual, architecture, and API docs now state the push-based Custom_Push (theoretically all CI) alongside pull-based Jenkins / GitLab CI.
+
+- **Added**
+  - Custom push CI: your own CI script pushes build status, log URL and image tags; Glue only stores the metadata and does not run builds.
+  - A report endpoint that writes the terminal build result and the image tag in one call.
+  - Custom CI instances are registered through configuration and enabled with a checkbox in the admin panel.
+  - Build mode and the custom-push switch are independent and can be combined freely.
+  - Harbor version detection: the concrete version is probed and robot-account support is decided by version, shown in the admin panel.
+  - Integrated-service version compatibility guide (CN/EN) covering the supported versions and boundaries of Jenkins / GitLab / Gitea / Harbor.
+  - Admin panel gains a custom-push status card; auto-discovery, dropdowns and the mapping list support the new mode.
+- **Fixed**
+  - With custom push disabled, newly added custom-push mappings became active and appeared in every build mode.
+  - Harbor repository and tag existence were not checked separately.
+- **Improved**
+  - Push records are paginated; the topology graph flows repository → build → registry.
+  - Documentation states push-based and pull-based CI support consistently.
+- Version correspondence: API v2.6 ↔ Devops-CD v1.4.
 
 ## v2.5.1 (2026-08-14)
-- **Permission list: built-in vs. registered + delete + registered-at** — The permissions list now distinguishes built-in vs. registered permissions (`is_builtin`), shows the registration time (`created_at`), and lets admins delete registered permissions (built-in keys are protected).
-- **DB bootstrap fix** — Restored "run schema/seed only on first boot" semantics; no more per-request redundant writes (regression from the refactor).
-- **Idempotent migrations** — `ALTER ... ADD COLUMN` now checks column existence, eliminating the flood of `Duplicate column name` error logs.
-- **Security audit write-back** — Commit status write-back results (success / failed / skipped) are now recorded in `ci_security_checks` and surfaced in the admin security audit page.
-- **Audit page i18n fix** — The state / write-back columns no longer render raw English i18n keys; translation now happens lazily at render time.
-- **Schema init scripts** — `mysql_init.sql` / `sqlite_init.sql` now create the complete schema in one shot (including the write-back columns).
-- **Admin forgot-password** — Fixed the previous security issue; admin forgot-password recovery is now handled via a patch.
-- **Docs and other updates** — Fixed several minor bugs, plus documentation updates.
+
+- **Added**
+  - The permission list distinguishes built-in from registered permissions, shows when a permission was registered, and lets admins delete registered ones (built-in keys are protected).
+  - Status write-back results (success / failed / skipped) are recorded and shown on the security audit page.
+- **Fixed**
+  - Schema and seed data ran on every request instead of on first boot only.
+  - Column migrations ran without an existence check, flooding the log with "duplicate column" errors on every request.
+  - The state and write-back columns of the audit page showed raw English keys instead of translated text.
+  - The admin forgot-password flow had a security issue and is now handled by a patch.
+- **Improved**
+  - Fresh-database init scripts create the complete schema in one shot, including the write-back columns.
 
 ## v2.5.0 (2026-08-13)
-- **API Token management** — Added API token feature: creation (`dg_` prefix + 64 hex chars), listing, and scope query.
-- **Token revoke/delete** — Supports both "revoke" (soft-delete: disable and keep the record) and "delete" (hard-delete) operations.
-- **OpenAPI docs** — Completed OpenAPI spec for the 5 API token endpoints.
-- **Version correspondence** — Admin manuals now document the Devops-Glue API ↔ Devops-Glue CD version correspondence (v2.5 → v1.3, v2.4 → v1.2).
-- **Release update** — Bumped app version to v2.5.0.
+
+- **Added**
+  - API token management: creation, listing and scope query.
+  - Tokens support both revoke (disabled but kept on record) and delete (removed entirely).
+  - OpenAPI spec for the five API-token endpoints (CN/EN).
+- **Improved**
+  - The admin manual documents the API ↔ Devops-CD version correspondence (v2.5 → v1.3, v2.4 → v1.2).
 
 ## v2.4.4 (2026-08-11)
-- **Release update** — Bumped app version to v2.4.4.
-- **Admin auth clarification** — Clarified `.env` fallback and admin account login behavior in documentation.
-- **Smoke test fix** — Narrowed admin role expectation to match current super_admin auth semantics.
+
+- **Improved**
+  - Documentation clarifies the environment fallback login and admin account behaviour.
+  - The smoke test narrows its role expectation to the current super-admin semantics.
 
 ## v2.4.3 (2026-08-08)
-- **Security Hardening** — All `/api/build/*`, `/api/git/*`, `/api/harbor/*` routes are now covered by AuthMiddleware, eliminating unauthenticated access risks.
-- **Slim 4 Best Practices Refactor** — Authentication logic moved from Controller to AuthMiddleware; PDO, Logger and other dependencies unified as constructor injection; eliminated service locator anti-pattern and setter injection.
-- **TokenService Extraction** — Unified token validation, permission query, and token revocation logic, eliminating duplicate SQL across AuthMiddleware, AdminController, and MainController.
-- **Admin API Performance Optimization** — AuthMiddleware now queries and injects userPermissions in one pass, eliminating redundant DB queries for each permission check in AdminController.
-- **Frontend Adaptation** — Build interface `<a>` links in admin.js changed to fetch + authHeaders + clipboard copy.
+
+- **Fixed**
+  - The build, git and harbor API route groups were not covered by authentication and could be called unauthenticated.
+- **Improved**
+  - Authentication moved into middleware; dependencies such as the database handle and logger are constructor-injected.
+  - Admin endpoints resolve user permissions in one pass instead of querying per permission check.
+  - Build links in the admin panel now call the API with credentials and copy the result to the clipboard.
 
 ## v2.4.2 (2026-07-31)
-- **Permission Management Refactor (Data-Driven RBAC)** — Permission keys, parent hierarchy, and implied relations all stored in DB; admin UI supports direct registration/deletion.
-- **RBAC Role/Permission Edit UI** — Role editing supports visual permission grouping.
-- **Security Hardening** — Permission registration API and implied rules API now have unified permission checks.
-- **Homepage UI Adjustments** — Added system monitoring to admin dashboard.
-- **Error Message Improvements** — OpenAPI docs now include 5 RBAC endpoints.
-- **Historical Documentation Completion** — README (EN/CN), Technical Guide (EN/CN), FAQ (EN/CN), API.md updated.
+
+- **Added**
+  - Data-driven RBAC: permission keys, hierarchy and implied relations live in the database, and permissions can be registered and deleted from the admin UI.
+  - Role editing groups permissions visually.
+  - System monitoring on the admin dashboard.
+  - OpenAPI spec for the five RBAC endpoints; README, technical guide and FAQ completed in CN/EN.
+- **Fixed**
+  - The permission-registration and implied-rule endpoints lacked a unified permission check.
 
 ## v2.4.0 (2026-07-28)
-- **i18n** — Added `symfony/translation` dependency, supports Chinese/English bilingual UI.
-- **Super Admin** — Introduced `super_admin` role, stored in DB, a built-in system role with wildcard `*` permissions above all user-defined roles.
-- **User Permission Levels** — Data-driven multi-level RBAC; roles are user-defined with customizable permissions, and admin accounts at the same level cannot modify or delete each other.
-- **Root Admin Protection** — Built-in root account cannot be deleted or modified.
-- **Admin Dashboard Enhancements** — User list now shows roles; top bar displays current logged-in user.
+
+- **Added**
+  - Bilingual UI (Chinese / English).
+  - Built-in `super_admin` role with wildcard permissions above every custom role.
+  - Data-driven multi-level RBAC: roles and permissions are user-defined, and admins at the same level cannot modify or delete each other.
+  - The built-in root account is protected against deletion and modification.
+  - The user list shows roles and the top bar shows the signed-in user.
 
 ## v2.3.2 (2026-07-25)
 - Multi-environment config support (`APP_ENV` with `.env.{ENV}` overrides).
