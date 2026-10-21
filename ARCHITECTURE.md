@@ -3,7 +3,7 @@
 ## Overall Data Flow
 
 ```
-![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/0c73f9ea256cc694e9bfbbe093da4d0baf3982eb/docs/Image/glue-data-flow.png)
+[CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/0c73f9ea256cc694e9bfbbe093da4d0baf3982eb/docs/Image/glue-data-flow.png)
 ```
 
 > **Database Selection**: PHP CI and CD Service must use the same database instance.
