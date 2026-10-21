@@ -3,62 +3,7 @@
 ## Overall Data Flow
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                        CODE PUSH                            │
-│  GitLab / Gitee / GitHub / Gitea  →  Webhook Trigger        │
-└──────────────────────────┬──────────────────────────────────┘
-                           ↓
-┌─────────────────────────────────────────────────────────────┐
-│                  CI LAYER：Devops-Glue API (PHP)            │
-│                                                             │
-│  ┌──────────────┐  ┌──────────────┐   ┌──────────────┐      │  ┌───────────────┐
-│  │   Jenkins    │  │  GitLab CI   │   │   Gitea CI   │      │  │  Custom Push  │
-│  │ BuildProvider│  │ BuildProvider│   │ BuildProvider│      │  │               │
-│  └──────┬───────┘  └──────┬───────┘   └──────┬───────┘      │  └───────┬───────┘
-│         └─────────────────┼──────────────────┼──────────────<──────────┼          
-│                           ↓                                 │
-│              Build → Docker Image → Harbor Registry         │
-│                           ↓                                 │
-│              scan-sync → ci_pipeline_artifacts              │
-└──────────────────────────┬──────────────────────────────────┘
-                           ↓
-┌─────────────────────────────────────────────────────────────┐
-│                  CD LAYER：cd_service (Python)              │
-│                                                             │
-│   Select Project + Tag  ──→  Deploy Execution               │
-│                                                             │
-│   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
-│   │ SSH Script   │  │Docker Compose│  │  Kubernetes  │      │
-│   │  Ansible     │  │  SFTP + up   │  │ kubectl/Helm │      │
-│   │              │  │              │  │ ArgoCD/FluxCD│      │
-│   └──────────────┘  └──────────────┘  └──────────────┘      │
-│                           ↓                                 │
-│              cd_deploy_logs (Deployment Records)            │
-│                           ↓                                 │
-│            DingTalk / WeCom Webhook Notifications           │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## Component Relationships
-```
-┌────────────────────────────────────────────────────────────┐
-│Shared Database (SQLite/MySQL/MariaDB)                      │
-│                                                            │
-│  ci_job_git_map   ← CI read-only                           │
-│  ci_pipeline_artifacts ← canonical CI artifact facts       │
-│  ci_custom_builds ← Custom_Push write                      │
-│  cd_servers       ← CD maintains                           │
-│  cd_deploy_logs   ← CD writes                              │
-│  cd_bots          ← CD maintains                           │
-│  admin_users      ← Shared                                 │
-└────────────────────────────┬───────────────────────────────┘
-			     │
-		      ┌──────┴──────┐
-		      ↓             ↓
-		┌────────┐      ┌────────┐
-		│ PHP CI │      │PythonCD│
-		│:8080   │      │:8081   │
-		└────────┘      └────────┘
+![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/0c73f9ea256cc694e9bfbbe093da4d0baf3982eb/docs/Image/glue-data-flow.png)
 ```
 
 > **Database Selection**: PHP CI and CD Service must use the same database instance.
