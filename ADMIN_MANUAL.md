@@ -620,30 +620,6 @@ Each job can be configured with the following fields. Only `job_name` is require
 | `harbor_repository` | | Associated Harbor repo, format `"project/repository"` (display only) |
 | `api_version` | | **Metadata only**; does not affect actual API routing (routes are hardcoded in each Service) |
 
-### Mapping Data
-
-Example (`config/settings.php`):
-
-```php
-'job_git_map' => [
-    // Self-hosted GitLab (domain lacks platform keyword → must specify git_platform)
-    [
-        'job_name'          => 'java/registry',
-        'git_platform'      => 'gitlab',
-        'git_remote'        => 'http://git.mycompany.com/tools/registry.git',
-        'project_id'        => 2,
-        'harbor_repository' => 'mycode/code-runtime',
-    ],
-    // SaaS Gitee (URL contains gitee.com → auto-detected, git_platform optional)
-    [
-        'job_name'          => 'static',
-        'harbor_repository' => 'mycode/static-app',
-    ],
-],
-```
-
----
-
 ## 14. Permissions and Roles (RBAC)
 
 Devops-Glue uses data-driven RBAC: permission keys and implied rules are stored in the database and can be managed directly in the admin panel.
@@ -743,14 +719,6 @@ CI_API_URL=http://devops-glue      # Address of this system
 CI_API_TOKEN=dg_xxx                # Token shown once by the enablement wizard
 ```
 
-**Deprecated — service account** (`CI_ADMIN_USER` / `CI_ADMIN_PASS`, being phased out; prefer the API token):
-
-```ini
-CI_API_URL=http://devops-glue
-CI_ADMIN_USER=Service_Account      # Service account created in the admin panel
-CI_ADMIN_PASS=Service_Password
-```
-
 > The two methods are mutually exclusive — do not configure both.
 
 If sharing the same database with CD, point CD's `DB_HOST` to the same MySQL instance.
@@ -806,7 +774,6 @@ Copy `config/app.env.example` to `config/app.env` and fill in your real values. 
 ```ini
 # ============ CI Systems ============
 BUILD_MODE=jenkins,gitlab_ci,gitea_ci   # enabled CI sources, comma-separated (seed value on first boot)
-BUILD_TIMEOUT=300         # Build timeout in seconds
 
 # ============ Git Platforms ============
 DEFAULT_GIT_PLATFORM=gitlab   # Fallback when a repository URL cannot be auto-detected
@@ -925,7 +892,7 @@ A joint deployment involves two services plus one shared MySQL:
 
 **② CI-only keys (CD never reads them)**
 
-Everything else in Appendix A — CI systems (`BUILD_MODE` / `BUILD_TIMEOUT`), Git platforms (`DEFAULT_GIT_PLATFORM`), admin panel, LDAP, the OIDC signing key (`OIDC_RSA_PRIVATE_KEY` / `OIDC_KEY_FILE`), `CD_BASE_URL` / `CD_API_TOKEN`, backup/log/cache, and the application keys (`APP_ENV` / `API_BASE_URL` / `CORS_ORIGIN` / `SYSTEM_TYPE` / `TRUSTED_PROXY_HOPS` etc.) — is read only by CI. Note that although `CD_BASE_URL` and `CD_API_TOKEN` start with "CD", they are configured on this service (the CI side).
+Everything else in Appendix A — CI systems (`BUILD_MODE`), Git platforms (`DEFAULT_GIT_PLATFORM`), admin panel, LDAP, the OIDC signing key (`OIDC_RSA_PRIVATE_KEY` / `OIDC_KEY_FILE`), `CD_BASE_URL` / `CD_API_TOKEN`, backup/log/cache, and the application keys (`APP_ENV` / `API_BASE_URL` / `CORS_ORIGIN` / `SYSTEM_TYPE` / `TRUSTED_PROXY_HOPS` etc.) — is read only by CI. Note that although `CD_BASE_URL` and `CD_API_TOKEN` start with "CD", they are configured on this service (the CI side).
 
 **③ CD's own keys (CI never reads them; they live in CD's config)**
 
