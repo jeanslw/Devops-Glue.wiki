@@ -2,9 +2,8 @@
 
 ## Overall Data Flow
 
-```
 ![alt](https://raw.githubusercontent.com/jeanslw/Devops-Glue/0c73f9ea256cc694e9bfbbe093da4d0baf3982eb/docs/Image/glue-data-flow.png)
-```
+
 
 > **Database Selection**: PHP CI and CD Service must use the same database instance.
 > - **SQLite**: Zero-configuration, suitable for single-host development/testing. For container deployments, mount the `config/data/` directory as a shared volume so both processes can access the same `.db` file.
