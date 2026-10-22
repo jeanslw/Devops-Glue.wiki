@@ -6,16 +6,6 @@ DevOps-Glue API is a Slim 4–based integration platform designed to enhance Dev
   Built with PHP + Slim4 — A CI & CD data aggregation platform designed for small teams
 </p>
 
-<p align="center">
-  <a href="https://github.com/jeanslw/Devops_CD"><img src="https://img.shields.io/badge/Paired-Devops__CD-green?logo=python" alt="CD"></a>
-  <a href="https://github.com/jeanslw/Devops-Glue/releases/latest"><img src="https://img.shields.io/github/v/release/jeanslw/Devops-Glue?style=flat-square&label=Release" alt="Release"></a>
-  <a href="https://github.com/jeanslw/Devops-Glue"><img src="https://img.shields.io/github/last-commit/jeanslw/Devops-Glue?style=flat-square&label=Last%20Commit" alt="Last Commit" /></a>
-  <a href="https://github.com/jeanslw/Devops-Glue/blob/main/LICENSE"><img src="https://img.shields.io/github/license/jeanslw/Devops-Glue?style=flat-square" alt="License" /></a>
-  <a href="https://www.php.net"><img src="https://img.shields.io/badge/PHP-8.1+-777BB4?logo=php&logoColor=white" alt="PHP" /></a>
-  <a href="https://www.slimframework.com"><img src="https://img.shields.io/badge/Slim-4-00A650?logo=slim&logoColor=white" alt="Slim" /></a>
-  <a href="https://hub.docker.com/r/jeanslw/devops-glue/tags"><img src="https://img.shields.io/docker/v/jeanslw/devops-glue/latest?label=version&logo=docker" alt="docker" /></a>
-</p>
-
 > 🔗 **This is a CI enhancement component** | Full system requires the CD deployment service → [Devops_CD](https://github.com/jeanslw/Devops_CD)
 
 
@@ -55,7 +45,7 @@ DevOps-Glue API is a Slim 4–based integration platform designed to enhance Dev
 
 ##  Architecture Overview
 
-![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/0c73f9ea256cc694e9bfbbe093da4d0baf3982eb/docs/Image/glue-data-flow.png)
+![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/main/docs/Image/glue-data-flow.png?raw=true)
 
 ## Quick Start
 <details>
