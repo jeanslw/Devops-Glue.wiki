@@ -101,10 +101,6 @@ Visit `http://localhost:8080/api/docs` for interactive API docs (Swagger UI).
 | Harbor | v1.10.1 / v2.x | Self-hosted |
 | Registry (OCI Distribution) | registry:2 | Self-hosted|
 
-> **Harbor robot account:** calling the REST API via a robot account requires Harbor **v2.2.0+** (secret-based). On v1.x / v2.0.x / v2.1.x the robot token is a JWT (Docker/Helm CLI only) — use a normal account instead. See [docs/ADMIN_MANUAL.md](docs/ADMIN_MANUAL.md#11-connect-harbor).
-
-See [docs/ADMIN_MANUAL.md](docs/ADMIN_MANUAL.md) for full environment variable reference and CORS configuration.
-
 ## Related Projects
 
 - **Devops-CD** — Continuous Deployment system that can be used alongside this system:  
