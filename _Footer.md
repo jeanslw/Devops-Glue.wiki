@@ -6,6 +6,15 @@ DevOps-Glue API is a Slim 4–based integration platform designed to enhance Dev
   Built with PHP + Slim4 — A CI & CD data aggregation platform designed for small teams
 </p>
 
+[![Releases](https://img.shields.io/github/v/release/jeanslw/Devops-Glue?style=flat-square&label=Release)](https://github.com/jeanslw/Devops-Glue/releases/latest)
+[![CI Pipeline](https://github.com/jeanslw/Devops-Glue/actions/workflows/ci.yml/badge.svg)](https://github.com/jeanslw/Devops-Glue/actions/workflows/ci.yml)
+[![Security Check](https://github.com/jeanslw/Devops-Glue/actions/workflows/security.yml/badge.svg)](https://github.com/jeanslw/Devops-Glue/actions/workflows/security.yml)
+[![Last Commit](https://img.shields.io/github/last-commit/jeanslw/Devops-Glue?style=flat-square&label=Last%20Commit)](https://github.com/jeanslw/Devops-Glue/commits/main/)
+[![Slim4](https://img.shields.io/badge/Slim-4-00A650?logo=slim&logoColor=white)](https://www.slimframework.com)
+[![Docker Tag](https://img.shields.io/docker/v/jeanslw/devops-glue/latest?label=version&logo=docker)](https://hub.docker.com/r/jeanslw/devops-glue)
+[![Docker Pulls](https://img.shields.io/docker/pulls/jeanslw/devops-glue)](https://hub.docker.com/r/jeanslw/devops-glue)
+[![Paired](https://img.shields.io/badge/Paired-Devops__CD-green?logo=python)](https://github.com/jeanslw/Devops_CD)
+
 > 🔗 **This is a CI enhancement component** | Full system requires the CD deployment service → [Devops_CD](https://github.com/jeanslw/Devops_CD)
 
 
@@ -24,8 +33,8 @@ DevOps-Glue API is a Slim 4–based integration platform designed to enhance Dev
 
 > **[Chinese](README_ZH-CN.md)**
 
-![System Overview](https://github.com/jeanslw/Devops-Glue/blob/0c73f9ea256cc694e9bfbbe093da4d0baf3982eb/docs/Image/system_info.png)
-![System Status](https://github.com/jeanslw/Devops-Glue/blob/0c73f9ea256cc694e9bfbbe093da4d0baf3982eb/docs/Image/system_running.png)
+![System Overview](https://github.com/jeanslw/Devops-Glue/blob/d0cd615c40773879d1edaa20c05ddb734c65afa8/docs/Image/system_info.png)
+![System Status](https://github.com/jeanslw/Devops-Glue/blob/d0cd615c40773879d1edaa20c05ddb734c65afa8/docs/Image/system_running.png)
 
 ## Features
 
@@ -45,7 +54,7 @@ DevOps-Glue API is a Slim 4–based integration platform designed to enhance Dev
 
 ##  Architecture Overview
 
-![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/main/docs/Image/glue-data-flow.png?raw=true)
+![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/d0cd615c40773879d1edaa20c05ddb734c65afa8/docs/Image/glue-data-flow.png)
 
 ## Quick Start
 <details>
@@ -90,6 +99,7 @@ Visit `http://localhost:8080/api/docs` for interactive API docs (Swagger UI).
 | GitHub | API v3 | SaaS |
 | Gitee | API v5 | SaaS |
 | Harbor | v1.10.1 / v2.x | Self-hosted |
+| Registry (OCI Distribution) | registry:2 | Self-hosted|
 
 > **Harbor robot account:** calling the REST API via a robot account requires Harbor **v2.2.0+** (secret-based). On v1.x / v2.0.x / v2.1.x the robot token is a JWT (Docker/Helm CLI only) — use a normal account instead. See [docs/ADMIN_MANUAL.md](docs/ADMIN_MANUAL.md#11-connect-harbor).
 
@@ -123,5 +133,3 @@ MIT
 
 - Issues & PRs: [GitHub Issues](https://github.com/jeanslw/Devops-Glue/issues)
 - Email: jeanslw@qq.com
-
-
