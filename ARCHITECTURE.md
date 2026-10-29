@@ -2,7 +2,7 @@
 
 ## Overall Data Flow
 
-![CI 数据流全景](https://github.com/jeanslw/Devops-Glue/blob/d0cd615c40773879d1edaa20c05ddb734c65afa8/docs/Image/glue-data-flow.png)
+![CI 数据流全景](https://github.com/jeanslw/Devops-Glue/blob/c870a68eaaf6551ba3f0aad78a619b70246d1a45/docs/Image/glue-data-flow.png)
 
 ## Component Relationships
 ```
