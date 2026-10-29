@@ -54,7 +54,7 @@ DevOps-Glue API is a Slim 4–based integration platform designed to enhance Dev
 
 ##  Architecture Overview
 
-![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/d0cd615c40773879d1edaa20c05ddb734c65afa8/docs/Image/glue-data-flow.png)
+![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/c870a68eaaf6551ba3f0aad78a619b70246d1a45/docs/Image/glue-data-flow.png)
 
 ## Quick Start
 <details>
