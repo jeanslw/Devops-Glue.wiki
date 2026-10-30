@@ -1,5 +1,3 @@
-# Devops-Glue Architecture Overview
-
 ## Overall Data Flow
 
 ![CI 数据流全景](https://github.com/jeanslw/Devops-Glue/blob/c870a68eaaf6551ba3f0aad78a619b70246d1a45/docs/Image/glue-data-flow.png)
