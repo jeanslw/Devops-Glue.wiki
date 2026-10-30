@@ -1,5 +1,3 @@
-# Devops-Glue API FAQ v2.11.2
-
 ## Table of Contents
 
 - [Getting Started](#getting-started)
