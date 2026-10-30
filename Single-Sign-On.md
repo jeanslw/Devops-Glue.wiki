@@ -1,5 +1,3 @@
-# Devops-Glue Single Sign-On (OAuth2 / OIDC)
-
 > Glue ships a built-in **OAuth2 / OIDC Provider** that lets **Jenkins, Harbor, and GitLab** sign in with a Glue account,
 > mapping the Glue role (`groups`) onto each system's local roles.
 >
