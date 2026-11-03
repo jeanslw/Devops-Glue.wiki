@@ -1,5 +1,5 @@
 # Devops-Glue API v2.11.2
-DevOps-Glue API is a Slim 4–based integration platform designed to enhance DevOps toolchains for small teams. It provides a unified view, RBAC, and RESTful APIs, with support for multiple mainstream Git platforms and CI-agnostic integration.
+Lightweight self-hosted CI gateway for small teams: unified management of Jenkins, GitLab CI, Gitea Actions, GitHub Actions and custom-push builds across GitLab, Gitea, Gitee, GitHub, Bitbucket and GitCode, with Harbor image integration, OAuth2/OIDC SSO and a companion CD component. Docker Compose one-command setup.
 
 <p align="center">
   <strong>🔧 Lightweight CI Management Service | Swiss Army Knife for Small Teams</strong><br/>
