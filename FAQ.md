@@ -210,7 +210,7 @@ Three checks (all three should be clean):
 # (1) JWKS must be 200 and return {"keys":[...]}
 curl -s -o /dev/null -w '%{http_code}\n' http://<glue-host>/.well-known/jwks.json
 # (2) the CD login URL must be 302 (not 400)
-curl -s -o /dev/null -w '%{http_code}\n' 'http://<glue-host>/oauth/authorize?response_type=code&client_id=cd&redirect_uri=<CD callback>&scope=openid+profile+email&state=x'
+curl -s -o /dev/null -w '%{http_code}\n' 'http://<glue-host>/oauth/authorize?response_type=code&client_id=cd&redirect_uri=<CD callback>&scope=openid+profile+email+groups&state=x'
 # (3) the container log should contain no "OIDC: 私钥解析失败"
 docker compose logs web | grep -i 'OIDC'
 ```
@@ -238,6 +238,18 @@ Then recreate the containers: `docker compose up -d --force-recreate web worker`
 2. The file behind `OIDC_KEY_FILE` must be **readable** by the php-fpm user (`www-data`). If it was ever generated as root (e.g. by hand-running a CLI via `docker exec`), it becomes `root:root 0600`, `www-data` cannot read it, the key is regenerated in memory on every request, `kid` changes each time (JWKS flapping), and CD's signature verification fails every time. Fix it with:
    `docker exec <web-container> chown www-data:www-data /data/cache/oidc_rsa.pem`
    When php-fpm generates it normally, it is already owned by `www-data` — no action needed.
+
+### Q: Why doesn't `restart` pick up my changes to the root `.env`?
+
+The root `.env` (`DB_*` / `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` / `CI_API_TOKEN` / `SECRET_KEY`, etc.) is injected into the container as **real environment variables** by Compose's `env_file` **at container-create time**. `docker compose restart` only stops and starts the same container — the env vars were baked in at creation and are **not re-read from `.env`** — so after editing and restarting, the app still sees the old values (classic symptom: you set `CI_API_TOKEN`, restart CD, and it still complains about a bad token — you must `down` then `up` for it to take effect).
+
+The correct approach: after editing the root `.env`, run `docker compose up -d` (or a full-stack `docker compose down && docker compose up -d`) to **recreate the containers**; Compose compares the `env_file` content hash and automatically recreates the changed containers (data volumes are preserved by default). Add `--force-recreate` to force a full rebuild.
+
+In a joint deployment that includes CD, **do not recreate only web/worker**: `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` / `CI_API_TOKEN` are all read by the CD container via `env_file`, so omitting CD leaves it in the same "set the token, still need down-then-up" trap. Recreate scope by deployment shape:
+- CD and CI share one Compose file (uncomment `devops-cd`): `docker compose up -d --force-recreate web worker devops-cd`;
+- CD is a separate Compose file: go to the CD directory and run `docker compose up -d` there.
+
+> Contrast: `config/app.env` is a bind-mount file that Glue reads live through `EnvFileLoader` at startup, so editing it and running `restart web` is enough (but do **not** edit it with `sed -i` — that swaps the inode and breaks the mount, see the next entry).
 
 ### Q: Login works without `CD_OIDC_SYSTEM=cd` — why?
 
@@ -277,7 +289,7 @@ Three self-check commands:
 # (1) issuer / jwks_uri must both be external addresses
 curl -s https://glue.example.com/.well-known/openid-configuration | jq .issuer,.jwks_uri
 # (2) the cd client is registered: this must render the login form, not a 400
-curl -s -o /dev/null -w '%{http_code}\n' "https://glue.example.com/oauth/authorize?response_type=code&client_id=cd&redirect_uri=<CD callback>&scope=openid+profile+email&state=x"
+curl -s -o /dev/null -w '%{http_code}\n' "https://glue.example.com/oauth/authorize?response_type=code&client_id=cd&redirect_uri=<CD callback>&scope=openid+profile+email+groups&state=x"
 # (3) the integrated service is authorized (using the cd-service plaintext)
 curl -s -H "Authorization: Bearer dg_xxx" http://glue.example.com/api/integration/services/cd | jq .enabled
 ```
@@ -983,4 +995,4 @@ No. API responses always return raw data. i18n only affects the frontend UI and 
 
 ---
 
-*Document version: v2.11.2 | Last updated: 2026-10-30*
+*Last updated: 2026-11-03*
