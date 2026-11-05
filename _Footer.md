@@ -1,4 +1,4 @@
-# Devops-Glue API v2.11.2
+# Devops-Glue API v2.11.4
 Lightweight self-hosted CI/CD gateway for small teams. Unifies Jenkins, GitLab CI, Gitea Actions, GitHub Actions, and custom push-based builds across major Git platforms (GitLab, GitHub, Gitea, Gitee, etc.). Features container registry (Harbor/OCI) integration, OAuth2/OIDC SSO, and a companion CD component. Fully deployable via a single Docker Compose command.
 
 <p align="center">
