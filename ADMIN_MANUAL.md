@@ -1,4 +1,4 @@
-> This manual is organized the installation, initialization, and full configuration of Devops-Glue API. Once you complete it in order, you will be able to: log in to the admin panel, connect CI / Git / Harbor platforms, configure build mode and mapping, manage permissions and roles, issue API tokens, and have the companion Devops-Glue CD call it correctly.
+> This manual is organized in a "from zero to usable" order, covering the installation, initialization, and full configuration of Devops-Glue API. Once you complete it in order, you will be able to: log in to the admin panel, connect CI / Git / Harbor platforms, configure build mode and mapping, manage permissions and roles, issue API tokens, and have the companion Devops-Glue CD call it correctly.
 
 ## Table of Contents
 
@@ -36,6 +36,7 @@ Devops-Glue API is a Slim4-based unified API layer that provides a single manage
 
 | Devops-Glue API | Devops-Glue CD |
 |:---:|:---:|
+| v2.11.4 | v1.6.2 |
 | v2.11.3 | v1.6.1 |
 | v2.11.2 | v1.6.1 |
 | v2.11.1 | v1.6.1 |
@@ -726,7 +727,7 @@ Go to "API Management" (requires the relevant permission) and choose the require
 |---|---|
 | `main` | Read-only: job list, mapping, Git platforms, Git discovery |
 | `git` | Read-only: Git branches / tags (`/api/git/*`, usable as build-ref candidates) |
-| `registry.read` | Read-only: image-registry projects / repositories / tags; also all `/api/registry/*` endpoints for **both** registry types (`harbor` / `registry:2`). Not included in the CD service credential |
+| `registry.read` | Read-only: image-registry projects / repositories / tags; also all `/api/registry/*` endpoints for **both** registry types (`harbor` / `registry:2`). Included in the CD service credential by default |
 | `harbor.scan` | Trigger Harbor image scans |
 | `build.read` | Read-only: build pipelines / logs / branches |
 | `build.write` | Write: trigger / retry / cancel builds |
@@ -759,8 +760,10 @@ Entry point: "API Management → 🔌 Integrated services" (the card sits above 
    - captures the provision mode from this platform **current** migration mode (`DB_AUTO_MIGRATE`) — it is sampled only at enable time and does **not** change when you switch migration mode later:
      - `auto` (automatic schema mode): CD is authorized to **create/upgrade its tables automatically** in the shared database, for both MySQL and SQLite;
      - `manual` (manual schema mode): CD **never creates tables** and only accepts pre-created tables — import CD's bundled `database/init_mysql.sql` first, then enable;
-   - auto-issues a service token restricted to the scopes `build.read`, `build.write`, `git`, `rbac.user.write` (no access to any management endpoint).
+   - auto-issues a service token restricted to the scopes `build.read`, `build.write`, `git`, `rbac.user.write`, `registry.read` (no access to any management endpoint).
      - `git` is read-only and lets CD fetch branches / tags as build refs (`/api/git/{path}/refs`).
+     - `registry.read` is read-only: CD uses it to query image-registry projects / repositories / tags, and the contract endpoint delivers `registry_url` / `registry_type` on that basis. Without it CD cannot obtain the image registry address by default.
+     - Credentials issued before v2.11.4 lack `registry.read`: the **first bootstrap after upgrading heals them automatically** (union only, digest and plaintext untouched, so CD's `CI_API_TOKEN` needs no replacement).
      - Credentials issued by v2.8.x lack `git`: after upgrading to v2.9.0 the **first bootstrap heals them automatically** (union only, digest and plaintext untouched, so CD's `CI_API_TOKEN` needs no replacement). No need to disable and re-enable the integrated service.
 2. The plaintext token in the popup is shown **only once** (only its SHA-256 digest is stored); copy it somewhere safe immediately.
 3. Put the token into CD's `app.env` as described in section 16.2, then start CD.
@@ -841,6 +844,7 @@ Copy `config/app.env.example` to `config/app.env` and fill in your real values. 
 ```ini
 # ============ CI Systems ============
 BUILD_MODE=jenkins,gitlab_ci,gitea_ci   # enabled CI sources, comma-separated (seed value on first boot)
+CUSTOM_PUSH_LOG_ALLOWED_HOSTS=logs.example.com,ci.example.com   # required allowlist of hosts for the custom_push log proxy (comma-separated); unset = fail-closed, all log fetches rejected
 
 # ============ Git Platforms ============
 DEFAULT_GIT_PLATFORM=gitlab   # Fallback when a repository URL cannot be auto-detected
