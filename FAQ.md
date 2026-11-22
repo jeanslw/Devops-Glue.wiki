@@ -709,6 +709,8 @@ It records the result of each Commit Status write-back:
 
 The result is stored in the `writeback_status` / `writeback_message` fields of `ci_security_checks` and shown on the "Security Audit" page. A failed write-back does not block the CI flow (it degrades and passes through).
 
+> **A job in the queue but no audit record?** Audit rows are written **only by the background worker after it calls the Git API**. A job still `pending` (worker has not touched it), or one created directly via Repository methods by a script (bypassing the worker), has no audit record. Queue `status=failed` (waiting for backoff retry) and audit `writeback_status=failed` (a historical failed attempt) are **not the same thing** — see Technical Guide §5.7.1.
+
 ### Q: What fields does a security audit record contain?
 
 The `ci_security_checks` table records: `project`, `sha` (commit), `check_type` (scan type, defaults to `context`), `state` (result status), `context` (check name, e.g. `harbor-scan` / `secret-scan` / `sast` / `sca` / `iac-audit`), `description`, `tag`, `writeback_status` (write-back result), and `created_at`.
@@ -799,6 +801,21 @@ Typical causes: the table was changed by hand to disagree with the code (a dropp
 - **Leaked = everything decryptable**: anyone with the key can decrypt all ciphertext, so keep it separate from the database and never commit it to git.
 
 **Rotating the key**: this release provides no automatic rotation tool. Encryption means "the old key cannot decrypt new ciphertext and the new key cannot decrypt old ciphertext", and the admin panel only returns `*_set` booleans (no plaintext), so before rotating, back up the plaintext first (old env values or an ops ledger). After rotating, the old ciphertext is void — re-enter the values on the "Platform Connections" / "OIDC / SSO Config" page (or re-run the migration scripts) so the new key re-encrypts them.
+
+### Q: Why do all credentials show "decryption failed" after I changed `DATA_ENC_KEY`, and what do I do next?
+
+**Cause**: platform credentials (token/username/password) and OIDC client secrets are encrypted with `DATA_ENC_KEY` (AES-256-GCM, ciphertext prefixed `enc:v1:`) before being stored. GCM provides both confidentiality and integrity, so once the key changes, decrypting old ciphertext with the new key always fails authentication — every credential uniformly reports "decryption failed". **The ciphertext is still in the DB, nothing is lost; the key simply no longer matches.** Likewise, in multi-replica deployments where only some replicas got the new key, you will see "some replicas work, others report decryption failed".
+
+**What to do (pick one, depending on whether the old key is recoverable)**:
+
+- **A. Old key still available (preferred, zero re-entry)**: set `DATA_ENC_KEY` back to the old value (`config/app.env` or the orchestration Secret) and recreate/restart the containers — every credential works again immediately. Then follow the rotation procedure in the previous Q carefully if you still want to rotate.
+- **B. Old key lost or definitely retired**: the old ciphertext is permanently undecryptable (no backdoor), so re-enter the values — **no need to wipe the DB or drop tables**, just overwrite:
+  1. On "System Settings → Platform Management / Platform Connections", re-fill each platform's token/username/password;
+  2. On "OIDC / SSO Config", re-fill each client secret;
+  3. If the old env still holds the plaintext connection values, you can instead re-run `php cli/migrate-platform-connections.php` / `php cli/migrate-oidc.php` to re-import in bulk;
+  on save, the values are re-encrypted with the new key and the pages return to normal.
+- **Multi-replica must-check**: make sure every web replica and the worker mounts the same key (Docker shares `./config/app.env`; K8s shares the `devops-glue-app-env` Secret), otherwise some replicas will still fail to decrypt after the change.
+- **Prevention**: back up the plaintext before rotating (old env values or an ops ledger); keep the key backed up separately from the database — losing it means permanent loss of readability.
 
 ### Q: I need to roll back (downgrade) to an older version after an upgrade — how?
 
