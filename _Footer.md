@@ -28,8 +28,8 @@ Lightweight self-hosted CI/CD gateway for small teams. Unifies Jenkins, GitLab C
 
 > **[Chinese](README_ZH-CN.md)**
 
-![System Overview](https://github.com/jeanslw/Devops-Glue/blob/d0cd615c40773879d1edaa20c05ddb734c65afa8/docs/Image/system_info.png)
-![System Status](https://github.com/jeanslw/Devops-Glue/blob/d0cd615c40773879d1edaa20c05ddb734c65afa8/docs/Image/system_running.png)
+![System Overview](https://github.com/jeanslw/Devops-Glue/blob/8fccd12f43298b9733bbb8d397163d88998e2c96/docs/Image/system_info.png)
+![System Status](https://github.com/jeanslw/Devops-Glue/blob/8fccd12f43298b9733bbb8d397163d88998e2c96/docs/Image/system_running.png)
 
 ## Features
 
