@@ -1,998 +1,679 @@
-## Table of Contents
+# User Manual
 
-- [Getting Started](#getting-started)
-- [Configuration & Startup](#configuration--startup)
-- [Build & CI](#build--ci)
-- [Mapping Management](#mapping-management)
-- [Authentication & Permissions](#authentication--permissions)
-- [Harbor & Security Scanning](#harbor--security-scanning)
-- [Database & Performance](#database--performance)
-- [Git Platform Integration](#git-platform-integration)
-- [Internationalization (i18n)](#internationalization-i18n)
+> Introducing the main functions and operations of Devops-Glue for administrators and everyday users. Menu names and button labels match the admin UI so you can follow along step by step. It focuses on **how to use** things, not how they work inside. For detailed configuration, please see the Admin Configuration Manual.
 
----
+## Contents
 
-## Getting Started
-
-### Q: What are the runtime requirements?
-
-- **PHP 8.1+** with extensions: `pdo_sqlite` or `pdo_mysql`, `curl`, `json`
-- Database: SQLite (out of the box) or MySQL 8.0+ / MariaDB 10.4+
-- With Docker, no manual dependency installation is needed
-
-### Q: How do I get started quickly?
-
-```bash
-cp config/app.env.example config/app.env
-# Edit app.env — at minimum the DB connection and the seed admin credentials.
-# Git / Harbor / Jenkins connections live in the DB: configure them on the
-# admin "Platform Connections" page after first login.
-composer install --no-dev
-php -S 0.0.0.0:8080 -t public/
-```
-
-Open `http://localhost:8080` in your browser. Default credentials come from `ADMIN_USER` / `ADMIN_PASSWORD` in `app.env`.
-
-### Q: How to deploy with Docker?
-
-`docker-compose.yml` (repo root) provides a full deployment setup with MySQL included.
-
-```bash
-docker build -t devops-glue .
-docker run -d -p 8080:8080 \
-  -v $(pwd)/config/app.env:/var/www/html/config/app.env \
-  devops-glue
-```
-
-### Q: How to deploy CI + CD services together?
-
-There are three deployment modes for the CI (devops-glue) and CD (devops-cd) services:
-
-**1. Same host — single `docker-compose.yml` (recommended)**
-
-`docker-compose.yml` already contains a commented `devops-cd` block. Uncomment it:
-
-```bash
-# Edit docker-compose.yml, uncomment the devops-cd section (# devops-cd: → devops-cd:)
-docker compose up -d
-```
-
-This launches CI, CD, and MySQL in one go. Both services connect to `devops-mysql` via Docker's internal DNS. The CD service's `app.env` should set `DB_HOST=devops-mysql`.
-
-**2. Same host — separate `docker-compose.yml` files**
-
-Deploy CI and CD independently. They share MySQL, so you must create a shared network first:
-
-```bash
-# In the CI project
-docker network create devops-net
-docker compose up -d
-
-# In the CD project
-# Ensure the CD's docker-compose.yml uses the same network:
-#   networks:
-#     default:
-#       name: devops-net
-#       external: true
-docker compose up -d
-```
-
-The CD service's `app.env` should set `DB_HOST=devops-mysql` (Docker DNS resolves across the shared network).
-
-**3. Separate hosts**
-
-When CI and CD run on different machines, MySQL must be accessible from outside Docker:
-
-- CI host: in `docker-compose.yml`, expose MySQL port:
-  ```yaml
-  mysql:
-    ports:
-      - "3306:3306"
-  ```
-- CD host: in its `app.env`, point to the CI host:
-  ```env
-  DB_HOST=<CI_HOST_IP>
-  DB_PORT=3306
-  DB_NAME=devops_glue
-  DB_USER=root
-  DB_PASS=<CI_MYSQL_ROOT_PASSWORD>
-  ```
-- Firewall: allow CD host access to CI host's port 3306
-
-### Q: Why is the homepage empty?
-
-You need to configure mapping relationships in the admin panel (`/admin`). After first deployment, visit `/admin`, log in, and click "Auto Discover" or manually add mappings.
+1. [Application Settings](#1-application-settings)
+2. [Mapping Management](#2-mapping-management)
+3. [Build Mode](#3-build-mode)
+4. [User Management](#4-user-management)
+5. [Permission Management](#5-permission-management)
+6. [API Management](#6-api-management)
+7. [Admin Pages Overview](#7-admin-pages-overview-version-compatibility--security-audit--monitor-overview--build-records--platform-management--log-center--data-management)
+8. [LDAP Login](#8-ldap-login)
+9. [Signing into Devops-CD with a Glue account](#9-signing-into-devops-cd-with-a-glue-account-fresh-db-to-working)
+10. [Migrating from env vars to the console (UI first)](#10-migrating-from-env-vars-to-the-console-ui-first)
 
 ---
 
-## Configuration & Startup
+## 1. Application Settings
 
-### Q: What does "three-layer app.env loading" mean?
+After installation and login (default address `http://localhost:8080/admin`), the first step is **connection configuration** — letting the system reach your Jenkins, Git platforms, and the image registry (Harbor or a standard `registry:2`). Since v2.10.0 these credentials are maintained on the admin "System Settings → Platform Management → Platform Connections" page (no longer in env; migrate old env values once with `cli/migrate-platform-connections.php`). This section explains what each item means and the key points.
 
-File loading order (later overrides earlier):
-1. `config/app.env` — Base config (gitignored, contains real passwords)
-2. `config/app.env.{APP_ENV}` — Environment override (e.g., `app.env.production` / `app.env.staging`)
-3. `config/app.env.local` — Local override (gitignored, personal tweaks)
+### 1.1 Jenkins (CI build source)
 
-Effective priority: `app.env.local` > real environment variables (Docker `env_file` / shell export / `SetEnv` / panel env vars) > `app.env.{APP_ENV}` > `app.env`.
+On the Platform Connections page, fill in the **Jenkins** row:
 
-- When `app.env.local` exists, the keys it defines are final (they even beat real environment variables);
-- `APP_ENV=production` only loads `app.env`; `app.env.production` is not needed;
-- The override logic lives in `src/Support/EnvFileLoader.php` (shared by Bootstrap and the bin/cli scripts), so loading behaviour only has to change in one place.
+- **URL**: your Jenkins address, e.g. `http://your-jenkins:8080`. Mind the protocol and port.
+- **Username**: a Jenkins account with sufficient rights — a dedicated bot account is recommended over a personal one.
+- **Token**: an **API Token** generated in Jenkins (Profile → Credentials / Token), **not** your login password. Using a token is safer.
 
-### Q: Why don't app.env changes take effect?
+> **Key points**: A token is not a password — generate a dedicated API Token in Jenkins. The account only needs routine build rights (read jobs, list branches, trigger builds, check status); no admin rights required.
 
-- The same key is shadowed by a higher-priority source: `config/app.env.local`, `config/app.env.{APP_ENV}` and real environment variables (Docker `env_file`, Apache `SetEnv`, panel env vars) all outrank `app.env`
-- The reverse trap (before 2.8.6): a key written in `app.env.local` but already defined in `app.env` did **not** take effect — the override layers wrongly used `Dotenv::createUnsafeImmutable()`, and phpdotenv's Immutable means "do not write if the variable already exists". Fixed by switching to `createUnsafeMutable()`
-- Some config (e.g., `build_mode`, mapping data) is persisted to the database on first boot, and the DB takes precedence thereafter
-- Runtime configuration can be modified in the admin panel instead of editing `app.env`
-- If you must reload from `app.env`, delete the corresponding row in `ci_app_settings` and restart
-- **Since v2.10.0**, the Git / Harbor / Jenkins connections and OIDC/SSO config are moved into the DB (`ci_platform_connections` / `ci_oauth_clients` / `ci_app_settings`): the application **no longer reads** the `*_BASE_URL` / `*_TOKEN` / `HARBOR_*` / `JENKINS_*` / `*_OIDC_*` connection env keys, so changing them naturally does nothing. To change a connection, go to the admin "Platform Connections" / "OIDC / SSO Config" page, or run `cli/migrate-*` to migrate old values (see "Configuration migration" below).
+### 1.2 Git Platforms
 
-### Q: Docker deployment: why don't changes to HARBOR_* in `config/app.env` take effect?
+The system supports GitLab, GitHub, Gitee, and Gitea (custom platforms can also be added). On the Platform Connections page, fill in the **address and token** for each platform:
 
-> **Since v2.10.0**: the Harbor connection (`HARBOR_BASE_URL` / `HARBOR_USER` / `HARBOR_PASSWORD`) has moved into the DB (`ci_platform_connections`) and the app no longer reads env, so the "root `.env` override" described here no longer applies to the Harbor connection keys — edit Harbor on the "Platform Connections" page. The explanation below only applies to keys still read from env (`DB_*`, `SECRET_KEY`, `CI_API_TOKEN`, `DATA_ENC_KEY`, etc.).
+| Platform | Meaning | Key points |
+|---|---|---|
+| GitLab | GitLab address and access token | For self-hosted GitLab, use the intranet address; use a personal token with `api`/`read_api` scope |
+| GitHub | GitHub address and access token | The address defaults to `https://api.github.com`; use a Personal Access Token |
+| Gitee | Gitee address and access token | The address defaults to `https://gitee.com/api/v5` |
+| Gitea | Gitea address and access token | For self-hosted Gitea, use the intranet address and a Gitea API token |
 
-Root `app.env` is the Docker Compose shared variable file; `env_file` injects it into the container as **real environment variables**, and the app gives OS env vars priority (layer 1 of `src/Support/EnvFileLoader.php` uses `Dotenv::createImmutable`), which **overrides same-name keys in `config/app.env`**. Therefore:
+> **Key points**
+> - Each platform token only needs the common rights: read repositories, list branches, write commit status.
+> - Self-hosted GitLab/Gitea domains usually contain no platform keyword, so the platform may not be auto-recognized. Set `DEFAULT_GIT_PLATFORM` in `config/app.env` as a fallback (this key still lives in env and is not migrated).
 
-- Under Docker, the keys still read from env (`SECRET_KEY` / `CI_API_TOKEN` / `DB_*`, etc.) always follow the **root `app.env`**; same-name entries in `config/app.env` are silently overridden;
-- Exception: if `config/app.env.local` exists inside the project, the keys it defines win over everything — **including the real environment variables injected by `env_file`** (that file is gitignored and normally absent from the image);
-- Placeholder values left unchanged in root `app.env` (e.g. `CD_BASE_URL=http://YOUR_CD_URL`) take effect too — if CD calls hit `YOUR_CD_URL`, check whether root `app.env` was updated;
-- Bare-metal deployments have no `env_file` injection, so editing `config/app.env` is enough.
+### 1.3 Image Registry (Harbor / standard registry)
 
-### Q: After upgrading to v2.10.0, the Git / Harbor / Jenkins / OIDC config moved from env to DB — how do I migrate?
+On the Platform Connections page, pick the **Registry Type** in the **"🐳 镜像仓库"** row first (Harbor by default; choose `registry:2` for a standard OCI registry), then fill in the **URL / username / password** (leave the username and password empty on a standard registry to pull anonymously).
 
-Since v2.10.0 the **DB is the single source of truth** for these connection settings; the app no longer reads env:
+- **Standard OCI registry (`registry:2`)**: there is no robot-account concept; use HTTP Basic username / password when the API call needs authentication. Vulnerability scanning is not available (the related columns and actions are hidden automatically).
 
-- Git / Harbor / Jenkins (six platforms) → `ci_platform_connections` (admin "Platform Connections" page)
-- OIDC client whitelist → `ci_oauth_clients`; issuer / id_token_ttl → `ci_app_settings` (admin "OIDC / SSO Config" page)
+When you use Harbor, there are two account types and the key point depends on your Harbor version:
 
-After upgrading to v2.10.0, run each offline migration script once to move the old env values into the DB:
+- **Robot account (Harbor v2.2.0 and later) — recommended**
+  - Create a robot account in the Harbor project and grant the needed permissions (at least **read / list tags**; add scan rights if you want to trigger scans).
+  - Fill the robot account's **username and token** into the username / password fields.
+  - Robot accounts are safer than normal accounts and are recommended.
 
-```bash
-php cli/migrate-platform-connections.php   # env → ci_platform_connections
-php cli/migrate-oidc.php                   # env → ci_app_settings + ci_oauth_clients
-```
+- **Regular account (before v2.2.0)**
+  - Older Harbor has no robot accounts, so use a normal user.
+  - Make sure the user has at least **read (pull / view tags)** rights on the relevant projects; add push/scan rights only if you need to trigger image scans.
 
-Both scripts are **idempotent and non-destructive**: existing DB values / rows are not overwritten, only "env has a value, DB has none" items are filled in; at the end they also encrypt any remaining plaintext sensitive columns. Exit code 0 = done (including "nothing to migrate"), 1 = fatal (DB unreachable, table missing, missing `DATA_ENC_KEY`, etc.). Once the values are visible in the admin panel, you may delete these connection keys from `config/app.env` (the app will never read them again) — with **two exceptions**: `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` must **stay** because the CD container reads them in a joint deployment, while `CD_OIDC_SYSTEM` is not even read by CD and should **never** live in a config file (set ownership in the console). For the full order and cleanup checklist see User Manual section 10, "Migrating from env vars to the console".
+> **Key points**
+> - Whatever the account type, follow the **least-privilege** rule: read-tag / list-project is enough for daily use. Grant scan rights only when the system should trigger vulnerability scans; avoid using an admin account.
+> - The account must be able to access **all** image projects the system will use.
 
-> Note: the signing private key `OIDC_RSA_PRIVATE_KEY` / `OIDC_KEY_FILE` is **not** migrated — it is always env / file; multi-replica deployments must still inject the same private key.
+---
+## 2. Mapping Management
 
-### Q: Every request logs "deprecated connection / OIDC env keys detected" — how do I stop the flood?
+"Mapping Management" links a **CI job (Jenkins Job / GitLab CI / Gitea Actions)** with a **Git repository** and a **Harbor image repository**. All data shown in the "Monitor" pages — builds, image tags, scan results — is generated from these mappings.
 
-This is not a failure: it is the bootstrap self-check telling you that old keys are still present — but **older builds repeated it per request**. The check runs inside `Database::bootstrap()`, and every php-fpm request is its own life cycle, so an in-process guard cannot stop it: the container log fills up with the same line (very visible under WSL / Docker) and real problems get buried.
+### 2.1 Auto-discovery
 
-**Since v2.11.2 the warning is deduplicated by a "state fingerprint"**: the fingerprint ("which keys are left" + the current `APP_VERSION`) is stored in `ci_app_settings.boot_warn_deprecated_env_keys`, so:
+The system automatically scans the enabled CI platforms and adds discovered jobs to the mapping list (initially **Pending** — it does not enable them on its own).
 
-- fingerprint unchanged → **no repeat** across requests, restarts or replicas (upgrading to that build makes the flood stop);
-- fingerprint changed (keys added/removed, version upgraded) → it warns once more, which is the real "something changed" signal;
-- want it to remind you again on purpose? Delete that `boot_warn_*` row and restart (useful for review).
+Steps:
+1. In the sidebar, open **Mapping Management**.
+2. Click **🔍 Discover / Auto-discover** and wait for the scan to finish.
+3. A batch of **Pending** records appears. Find the job you want and click **✅ Enable**.
 
-The same dedupe covers the other per-request bootstrap notices: a non-PEM private key, an unreadable key file, schema probe-list drift, and the "seeded admin password not changed yet" reminder (the last one disappears by itself once the password is changed).
+> **Note**: When multiple CI sources are enabled, the same repository may be discovered by several sources (e.g. both Jenkins and Gitea pointing at one repo). Only one entry per repository can be **enabled** at a time; enabling one hides the other entries for the same repo. This is the normal de-duplication behavior.
 
-**Then act on the keys** (order: User Manual section 10): migrate, confirm the values in the console, and only then remove them from config files. Note the `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` named in the warning: in a joint deployment the **CD container still reads them** (CD has no other source), so do not delete them from the shared `.env` even when Glue's DB already holds the same value.
+### 2.2 Adding a mapping manually
 
-### Q: This is a brand-new deployment with a brand-new database — do I still have to run a migration by hand?
+Steps:
+1. In the sidebar, open **Mapping Management** → click **➕ New**.
+2. Fill in the form:
+   - **Job name (required)**: the full CI path, e.g. `java/registry`.
+   - **Build source**: `Jenkins` / `GitLab CI` / `Gitea Actions` / `Custom_Push` (default Jenkins).
+   - **Git platform**: `gitlab` / `github` / `gitee` / `gitea`. The system also detects it from the repo URL, falling back to the default platform when it can't.
+   - **Git Remote**: the repository URL; if omitted, it is auto-fetched from the job's SCM config.
+   - **Harbor repo**: the image repository path in `project/repository` form, e.g. `mycode/code-runtime`.
+3. Click **Save**.
 
-**No.** Since v2.11.2 the app seeds it during bootstrap: when `ci_oauth_clients` is still an **empty table** (= never configured), `Database::bootstrap()` writes the issuer and the client rows from whatever env already holds (`OIDC_ISSUER` / `OIDC_ID_TOKEN_TTL` / `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI`, plus `JENKINS_OIDC_*`), and logs `检测到 ci_oauth_clients 为空（全新库）：已按 env 自动播种 OIDC 配置`.
+> Most fields are optional and auto-derived by the system. The only required field is **Job name**.
 
-So a joint deployment (CD signing in through Glue) no longer runs into the old "env is perfectly filled in, yet nothing can sign in after deployment (`/oauth/authorize` returns 400)".
+### 2.3 Linking an image registry repository
 
-Safety boundary (it only fixes the "never configured" case):
+Fill in the **Registry repo** field with a repository path of at least two segments (e.g. `project/repository`, `team/project/image`). Once linked, when the system displays image tags for this job, it checks the real tag list of that repository in the image registry.
 
-- **any** existing row in the table (added by hand in the admin panel, or written by the migration script) → the seeder stays out; hand-made configuration is never overwritten by env;
-- only non-empty env items are written; a failed seeding is logged and does not block startup (a failed bootstrap would not even serve the login page);
-- the signing key `OIDC_RSA_PRIVATE_KEY` / `OIDC_KEY_FILE` stays in env / file and is never seeded.
+> **Note**: The repository must actually exist in the image registry, and the value must be at least two segments with no scheme, host or port. Accurate linking is required for correct image-tag association and write-back later on.
 
-Running `cli/migrate-oidc.php` once is still recommended when upgrading from an older release, or when you want the item-by-item "written / skipped" detail (it is idempotent: existing DB values and rows are skipped):
+### 2.4 Disabling / Deleting a mapping
 
-```bash
-docker compose exec web php cli/migrate-oidc.php
+- **Disable**: demotes an enabled entry back to **Pending** so it is no longer included in daily monitoring (kept, not deleted).
+- **Delete**: removes the mapping entirely. A confirmation dialog appears first.
 
-# Or do it entirely by hand on "System Settings → Platform Management → OIDC / SSO Config"
-```
+Each row also has **✏️ Edit** to modify these fields anytime.
 
-> `CD_OIDC_SYSTEM` sets the `system` (owning system) column of the seeded row and is **optional**: both the auto-seeder and the migration script default the `cd` client to `cd` (the raw default is `ci`, which makes CD-only accounts fail with `auth.no_ci_access`). It is **not a CD-side setting** — CD never reads it; it is a **Glue DB item**, so maintain it on the client's "Owning system" field in the console (env is only seeding / migration input and the key is no longer offered in config files). See "Login works without `CD_OIDC_SYSTEM=cd` — why?" below and User Manual section 10.
+---
 
-### Q: After clicking "Sign in with Glue" in CD, it says "unified login service temporarily unavailable" and DevTools shows `GET /api/me` 401?
+## 3. Build Mode
 
-This combination means the **authorize step already succeeded** (CD got an authorization code) and the failure is in CD's callback that exchanges the code for a token:
+This is where you configure which CI sources the system **polls**, plus options related to image tags.
 
-- CD's backend log shows: `OIDC 登录 校验失败：token 端点返回 HTTP 500`
-- Glue's php-fpm access log shows `POST /index.php 500` with the Basic-auth user `cd` (i.e. `POST /oauth/token`)
-- Because the callback failed, CD never establishes a session, so the frontend's `/api/me` is 401 afterwards
+### 3.1 Configuring the three CI sources
 
-**The most common cause: `OIDC_RSA_PRIVATE_KEY` was set to something that is not a PEM key** (e.g. a `deprecated_env_keys_xxx` placeholder). Both id_token signing and JWKS publishing parse that key, and a parse failure is a 500.
+The three CI sources are controlled by the **Build Mode** multi-select: **Jenkins**, **GitLab CI**, and **Gitea Actions**. Select any combination:
 
-Three checks (all three should be clean):
+- ⚡ **Jenkins**
+- 🐺 **GitLab CI**
+- 🦎 **Gitea Actions**
 
-```bash
-# (1) JWKS must be 200 and return {"keys":[...]}
-curl -s -o /dev/null -w '%{http_code}\n' http://<glue-host>/.well-known/jwks.json
-# (2) the CD login URL must be 302 (not 400)
-curl -s -o /dev/null -w '%{http_code}\n' 'http://<glue-host>/oauth/authorize?response_type=code&client_id=cd&redirect_uri=<CD callback>&scope=openid+profile+email+groups&state=x'
-# (3) the container log should contain no "OIDC: 私钥解析失败"
-docker compose logs web | grep -i 'OIDC'
-```
+> **Key points**
+> - The selection takes effect immediately — the system runs auto-discovery and polls build status from the selected sources.
+> - Deselecting a source demotes its non-matching enabled mappings to **Pending** (they are not deleted and can be re-enabled later).
 
-Fix: **leave `OIDC_RSA_PRIVATE_KEY` empty** in `config/app.env` (it is auto-generated and persisted to `OIDC_KEY_FILE` — the easiest option), or supply a valid RS256 PEM (multi-line PEM escaped as `\n`):
+### 3.2 Image-tag write-back (scan-sync / registry-sync)
+
+When a build produces an image and pushes it to an image registry (Harbor or a standard `registry:2`), the system can perform two automatic "write-back" actions:
+
+1. **Image-tag linking**: the system links a build to the real tag of its registry repository, so the Monitor Overview / Build Records show which image tag this job's build produced.
+2. **Commit status write-back**: the write-back result (success / pending / failed) is written as a commit status on the linked Git repository, so your CI / git hosting platform shows the outcome directly. For Harbor, the image vulnerability scan report is read as well, giving success / failed / not scanned.
+
+Pick the endpoint by registry type:
+
+| Endpoint | Registry type | Reads the scan report | Audit check_type |
+|---|---|---|---|
+| `POST /api/build/{path}/scan-sync` | Harbor | Yes | `harbor-scan` |
+| `POST /api/build/{path}/registry-sync` | Harbor, registry:2 | No | `registry-sync` |
+
+> **Key points**
+> - This depends on correct mappings (Ch. 2): only when a job is linked to both a Git repo and an image registry does write-back have a target; `registry_repository` is a name with at least two segments (e.g. `project/repo`, `team/project/image`).
+> - Both endpoints require the **API Token scope** `build.report`; `scan-sync` additionally needs scanning enabled on the registry side when reading the scan report.
+> - The two endpoints share one write-back implementation and differ only in whether the scan report is read; the audit record's `check_type` is set by the endpoint you call (`scan-sync` → `harbor-scan`, `registry-sync` → `registry-sync`). Use `registry-sync` for `registry:2` — calling `scan-sync` still writes back, but the audit record is then labelled `harbor-scan`.
+> - The image digest written follows the registry's current state: on write-back the current registry digest is resolved and written; a digest carried by the caller that differs from the registry's is overridden by the registry, and an absent one is resolved from the registry.
+
+### 3.3 Enabling Custom_Push
+
+**Custom_Push** is a **push / reverse mode**: instead of the system polling your CI, your existing CI (Jenkins Script / Drone / TeamCity, etc.) pushes the **final build result + image tag** to the system after building; the system only receives and records it. Use it when you already have your own CI orchestration and don't want the system involved in triggering.
+
+How to enable:
+1. In the sidebar, open **Build Mode**.
+2. Turn on the **📤 Enable Custom_Push** switch.
+3. An admin registers the custom push sources in `build.custom_providers` in `config/settings.php` (done at deployment/configuration time).
+
+> **Key points**
+> - Enabling auto-discovers a `custom_push` mapping candidate for each Git project (initially **Pending**, enable manually).
+> - Turning the switch off demotes enabled Custom_Push mappings to **Pending**.
+> - Typical use: you already use Jenkins/Drone/TeamCity as the build backbone, and only want Devops-Glue to keep a record of builds and image tags for the CD service to read.
+
+### 3.4 Cleaning up stale tags
+
+> **First, understand the origins of image-tag records and their trust levels** — 3.4 / 3.5 / 3.6 are three stations on one pipeline:
+>
+> | Origin | Description | Trust |
+> |---|---|---|
+> | **Scan write-back (scan-sync)** | Tags written explicitly by the Harbor image-scan callback (see 3.2) | **Authoritative** (canonical); consumed directly by the deployment layer |
+> | **Registry write-back (registry-sync)** | Tags written by the callback after the image is pushed (see 3.2; used when the registry has no scanning) | **Authoritative** (canonical); consumed directly by the deployment layer |
+> | **Log-derived** | Tags the system **guesses** from build logs using the "push-success keyword" while pulling build records (see 3.6) | **Candidate**; used for display and backfill only |
+>
+> The closed loop: **3.6 keyword** decides what counts as a successful push in a log and produces candidate tags → **3.5 backfill** verifies candidates against the registry and promotes them to authoritative records (written only when the registry explicitly confirms the tag exists; never overwrites write-back results) → **3.4 cleanup** removes authoritative records whose tags the registry has already deleted, so the deployment layer never reads a dead tag. All three treat the **image registry as the single source of truth**; their switches are independent of one another.
+
+The **Build Mode** page has a **🧹 Enable stale tag cleanup** switch.
+
+- **What problem it solves**: internal tag records go "stale" as Harbor prunes images (retention policies, manual deletion) — the record still exists but the image is gone. A stale tag read by the deployment layer is a release that is guaranteed to fail. This feature treats **Harbor as the source of truth** and removes internal tag records that no longer exist in Harbor (the authoritative tag table and the related build-log rows are deleted in one transaction — never half-way).
+- **When to use**: when Harbor prunes tags routinely (e.g. a "keep last N tags" retention policy) or images are deleted manually. **A static repository with no retention does not need it** — its internal records never go stale.
+- **How to use**:
+  - **Automatic**: with the switch on, the system compares and cleans at suitable moments (e.g. while handling build records) — no per-tag manual deletion;
+  - **Manual**: once the switch is on, the **▶ Clean up now** button runs a cleanup immediately (equivalent to running `php cli/cleanup-pipeline-tags.php`, for deployments without cron / CLI access); each run is recorded in the operation log under the action `cleanup_pipeline_tags`.
+- **Safety boundary**: if Harbor is temporarily unreachable during a comparison, the whole batch is **skipped, not deleted** (better stale data than acting on incomplete information); records with missing fields are skipped as unverifiable. The only way to wrongly delete is "Harbor itself returns a wrong tag list", which normal operations never produce.
+
+### 3.5 Backfilling image tags from build logs
+
+The **Build Mode** page has a **🔄 Enable image tag backfill** switch and a **▶ Backfill now** button.
+
+- **What problem it solves**: scan write-back (3.2) requires the Harbor scan callback to actually arrive — and real life has gaps: no callback configured, an unreachable callback URL, or the scanner being down at that moment. The result: **the image was pushed successfully but the authoritative record has no tag**, so the deployment layer cannot see that version. "Backfill" takes log-derived candidate tags (see 3.6), **verifies each one exists in Harbor**, and then writes them into the authoritative records — a safety net for scan write-back, so versions that were "pushed but whose callback was lost" do not vanish from the system.
+- **Trust boundary (why it is still safe to promote)**: a tag is written **only when the registry explicitly reports it as existing** — the same trust level as scan-sync, never a blind trust in log regexes. It is also written **only for CI-success candidates** and **never overwrites write-back sources** like scan-sync. The registry's current digest is the source of truth: a candidate with the same tag and digest as the registry is written; a different digest updates to the registry's current digest, so an existing same-name tag is no longer blindly skipped; identical entries are skipped naturally — safe to re-run.
+- **When to use**: right after onboarding, when historical builds had no scan callbacks — enable the switch and click **Backfill now** once to bulk-recover historical versions. Afterwards you can leave it on for automatic coverage, or run it manually only when needed.
+- **Reading the result**: `Backfill complete: checked {checked} candidates, backfilled {promoted}; skipped {skipped} (already same tag & digest), {unreachable} (Harbor unreachable), {unverifiable} (incomplete fields)` — `promoted` is what was actually written or updated; `unreachable` usually means Harbor was briefly down, just re-run later; the run is recorded in the operation log under the action `tag_backfill`.
+- **Note**: backfill depends on candidate tags being derivable from build logs (a 3.6 keyword hit). If your CI log format is unusual and nothing is derived, adjust the 3.6 keyword and re-run the backfill.
+
+### 3.6 Build-log image keyword
+
+The **Build Mode** page has a **🔍 Build-log image keyword** input (default `digest`).
+
+- **What problem it solves**: the biggest risk of log-derived tags is "treating a failed build as a successful one" — a log line mentioning the image does not mean the push succeeded (it may be an echo right before a `docker push` error). The keyword is the **criterion for push success**: a candidate tag (`repo:tag` / `-t TAG`) is extracted only when the build log **first hits the keyword** (interpreted as "the push really succeeded") **and contains this project's Harbor repository path**. The default `digest` matches the characteristic line of a successful `docker push` output (`digest: sha256:...`).
+- **Configuration**: separate multiple keywords with `|` (any hit counts), case-insensitive; **empty = no filtering** (extract whenever the log contains the repository path — advisable only if your logs never echo failed pushes).
+- **When to adjust**: when your CI output differs from standard docker (e.g. a homegrown build tool prints `PUSH OK` on success), set the keyword to `digest|PUSH OK`; when backfill (3.5) keeps reporting `unverifiable` / finds no tags, check first whether this keyword matches your logs' success output.
+- **What it affects**: the keyword only governs the "Image Tag" column of **pull-mode** build records (the log-derived candidates); scan write-back (3.2) bypasses logs entirely and is unaffected.
+
+### 3.7 Log settings (API access logs / operation logs)
+
+The **Build Mode** page has a **📋 Log Settings** card with three items: **write level**, **retention days**, and **scheduled cleanup**.
+
+- **What problem it solves**: API access logs are stored per request (one row per API call); under heavy traffic the table grows without bound and eventually slows queries and fills the disk. Log settings turn "what to record" and "how long to keep" into adjustable policies, so log volume matches your audit needs instead of unconditionally keeping everything forever.
+- **Write level** (governs only what **API access logs** are persisted; file logs are always complete):
+  | Level | Persisted | Suited for |
+  |---|---|---|
+  | All (success + denied + failure) | every request | full audit trails (who called which API, when) |
+  | Denied + failure only | only 401/403/404-style rejections and 5xx | **recommended**: audits care about abnormal calls; successful traffic need not occupy the table |
+  | Failure only | only 5xx | caring only about the system's own faults |
+  | Off | nothing persisted | when no API-level audit is needed at all |
+- **Retention days**: 90 / 60 / 30 days or custom (1–3650). Expired rows are removed daily by **scheduled cleanup** — which applies **to both API access logs and operation logs** (they share this retention policy).
+- **Scheduled cleanup switch**: on by default. Turning it off keeps both kinds of logs **forever**; advisable only with external archiving (e.g. regular exports to a log platform).
+- **Not covered**: **deployment logs** (owned by the CD system) and **build logs** (owned by the CI source) are unaffected by these settings.
+- **Relation to the operation-log page**: retention / cleanup here decides how long the data **lives**; the admin "Log Center → Operation Log" page decides **how you query it** — query capability is unaffected by the write level (though under "Off" the API access log page naturally has no new data to show).
+
+---
+## 4. User Management
+
+"User Management" controls **who can log in**, **which role they belong to**, and **what they can do**. It has three parts: User List, Role Management, and Change Password.
+
+### 4.1 Creating a role
+
+A role is a set of permissions. Assign permissions to the role, then add users to it — that completes the authorization.
+
+Steps:
+1. In the sidebar, open **User Management → Role Management**.
+2. Click **New role**, and enter a role name.
+3. In the permission list, check the permissions this role can access (see Ch. 5).
+4. Save.
+
+> **Key point**: the system ships a single built-in role `super_admin` (super administrator) that has **all** permissions and **cannot be deleted**. Other roles (such as admin / deployer / viewer) are created and configured by you.
+
+### 4.2 Creating a user
+
+Steps:
+1. In the sidebar, open **User Management → User List**.
+2. Click **New user**, enter the account and password, and pick a role.
+3. Save.
+
+> **Key points**
+> - A user must have a role to get permissions; a user without a role sees no relevant menus in the backend.
+> - The built-in `root` account is protected: it **cannot be deleted or modified**.
+> - Disabled accounts cannot log in anymore (including via LDAP).
+
+### 4.3 Changing a password
+
+Logged-in users can change their own login password under **User Management → Change Password** (the old password must be entered to verify).
+
+### 4.4 Disabling / Deleting a user
+
+- **Disable**: temporarily blocks the account from logging in while keeping the record; it can be re-enabled later.
+- **Delete**: removes the user entirely.
+
+Both actions ask for confirmation, so be careful not to misclick.
+
+---
+
+## 5. Permission Management
+
+"Permission Management" is a layer below roles — it manages **permissions themselves**. It has three parts: Permission List, Permission Registration, and Implied Rules.
+
+### 5.1 What the built-in data does
+
+On install, the system seeds a set of **built-in permissions** (view mappings, trigger builds, view logs, manage notifications, etc.) and built-in implied rules. They make the default functions map one-to-one to permissions — the "works out of the box" foundation.
+
+- **Built-in permissions** are shown in the Permission List, shipped with the system, and **cannot be deleted**.
+- **Built-in implied rules** are also undeletable.
+- The list marks each entry as **Built-in** or **Registered** and shows its creation time, so you can tell what shipped with the system vs. what was added later.
+
+### 5.2 Permission registration
+
+When a new backend menu or feature needs its own permission to control who can access it, you can register a new permission key here **without writing code** (optionally under a parent key for tree display). Once registered, the permission becomes available for assignment under Role Management.
+
+**When to use**: when your team extends functionality and wants a dedicated permission to control its access scope.
+
+### 5.3 Implied rules
+
+Implied rules define automatic inheritance — "checking A automatically grants B" (child → parent direction).
+
+Example: a rule "checking `cd.bot` implies `cd.notification-manage`". When you check the former, the latter is granted along with it, so the notification management menu shows up correctly — no need to check each one manually.
+
+**When to use**: whenever two permissions always go together and should be granted simultaneously, an implied rule saves effort and prevents omissions. User-created implied rules **can be deleted**; built-in ones cannot.
+
+---
+
+## 6. API Management
+
+"API Management" issues **API Tokens** for third-party services / scripts (such as the Devops-Glue CD service or Jenkins scripts). An API token is independent of the backend account system and directly carries a set of interface scopes, so access is easy to grant, adjust, and revoke at any time. Only `super_admin` can create / edit / revoke / delete tokens.
+
+This page also hosts the **Integrated services** card (above the token list): enabling an integrated service auto-issues a restricted service token here, and disabling it revokes that token — both live on one screen so the origin of that token is obvious. The switch is the **Enable** checkbox on the card (see 6.5).
+
+### 6.1 Creating an API token
+
+Steps:
+1. In the sidebar, open **API Management**.
+2. Click **New / Create**, and enter a name (e.g. `CD service account` / `Jenkins scan write-back`).
+3. Check the scopes you need and optionally set an expiry time.
+4. Save.
+
+> ⚠️ The token plaintext is shown **only once** on creation — copy and save it immediately; the full token cannot be viewed again afterwards.
+
+### 6.2 Scopes
+
+| Scope | Purpose |
+|---|---|
+| `main` | Read-only: job list, mappings, git platforms, git discovery |
+| `git` | Read-only: git branches / tags (includes the combined `/api/git/{path}/refs`, used by CD's build page to pick a ref) |
+| `registry.read` | Read-only: Harbor projects / repositories / tags; also all `/api/registry/*` endpoints for **both** registry types (`harbor` / `registry:2`). Included in the CD service credential by default |
+| `harbor.scan` | Trigger Harbor image scans |
+| `build.read` | Read-only: build pipelines / logs / branches |
+| `build.write` | Write: trigger / retry / cancel builds, resolve/re-parse tag (`resolve-tag`, which writes `ci_build_tag_cache`) |
+| `build.report` | Write-back: scan-sync / commit-status / report |
+| `rbac.user.write` | CD service-account management: create/read/update/delete users and list roles via `/api/rbac/*` |
+
+> **Recommendations**
+> - When authorizing a third-party service (especially CD), check the minimal set of scopes it actually needs — don't select everything.
+> - To let the system do "scan write-back", check both `harbor.scan` and `build.report`.
+> - Set an expiry time as needed; never-expiring is convenient long-term but keep an eye on security.
+
+### 6.3 Editing a token's scopes
+
+Authorization is not a one-off: **an already-issued token's scopes can be changed** without re-issuing it. Find the token in the "API Management" list, click "✏️ Edit Scopes" on its row, re-tick the scopes and save.
+
+1. List → **✏️ Edit Scopes** on the target token (revoked / expired tokens can be edited too).
+2. Tick / untick scopes (the form pre-ticks the **current** scopes).
+3. Click **Save**; the list refreshes with the new scopes.
+
+Key points:
+
+- **Scopes only, same token**: the plaintext token and its digest stay unchanged, so tokens already configured in CD / Jenkins scripts **keep working** — the **next request** is checked against the new scopes.
+- **Typical uses**: temporarily add `harbor.scan` / `build.report` to a write-back script and remove them afterwards; or trim an over-privileged token down to the minimum.
+- **At least one scope must remain**: clearing everything is rejected ("Select at least one scope"), and values outside the catalog are rejected too — no silent "I thought I had removed/granted that". Use **Revoke** to make a token unusable entirely.
+- Every edit is recorded in the **operation log** (action `update_api_token_scopes`, including the stored scope list).
+
+> Example: the token used by a Jenkins scan write-back script only has `main`; when it should also report scan results back to Git, edit that token, tick `harbor.scan` and `build.report`, and save — the script's token needs no change at all.
+
+### 6.4 Revoking / Deleting a token
+
+- **Revoke**: immediately disables the token while keeping the record and its sha256 digest (good when you suspect a leak or want a temporary pause). There is no "re-enable" entry point on this page, so for an **ordinary token** it is equivalent to burning it — issue a new one and update the caller instead.
+- **Delete**: removes the token record entirely (digest included); not recoverable.
+- **The integrated-service `cd-service` token is a special case**: its lifecycle is owned by the **🔌 Integrated services** card (see 6.5) — **unticking the card = freeze** (ticking again restores the *very same* token, no CD change), while manually ⛔ revoking / 🗑 deleting it = **burn** (ticking again issues a **new credential** that CD must adopt).
+
+For day-to-day: use **Revoke** for temporary suspension, **Delete** when it is clearly no longer used.
+
+### 6.5 Integrated services (auto-issued service token)
+
+Above the token list there is also an **🔌 Integrated services** card; currently only one service is supported: `CD deployment service`. It governs "is Devops-Glue CD authorized to run against this platform's shared database":
+
+- **How to toggle**: the **Enable** checkbox on the card is the switch (same interaction as the switches on the Platform Management page) — **tick = enable** (issues the service token in the same transaction), **untick = disable (freeze)**. Both directions ask for confirmation first, and cancelling that dialog or a failed request reverts the checkbox to its previous state.
+- **Status**: ⚪ not enabled (if the credential is merely frozen with the service, the card adds a line saying re-enabling restores the same token) / ✅ enabled (auto provision) / ✅ enabled (manual provision) / ⚠️ enabled but credential dead (red; the checkbox then falls back to unticked — see below).
+- **Provision mode (`provision`)**: captured from this platform's **current migration mode** ("Data Management → Migration mode") **at the moment you tick Enable** — **switching the migration mode afterwards does not change it**. While not enabled the card shows "Provision mode when enabled", i.e. what would be written if you enabled now.
+- **Enable (first time)**: tick **Enable** on the right of the card and confirm; in a single transaction it issues a restricted **service token** (`build.read` + `build.write` + `git` + `rbac.user.write` + `registry.read`; no admin endpoint scopes), whose plaintext is **shown only once** — paste it into CD's `CI_API_TOKEN`. That token (named `cd-service`) appears in the list below right away.
+- **Enable (restore)**: if the previous action was **Disable (freeze)**, enabling again does **not** issue a new token — the platform simply re-activates the *very same* one, whose original plaintext keeps working, so **CD's `CI_API_TOKEN` needs no change** (the confirm dialog says "♻ restore" and no plaintext popup appears).
+- **Disable (freeze)**: untick **Enable** and confirm; CD immediately rejects every request and the paired service token is **disabled** (`enabled=0`) in the same transaction. **Disabled ≠ burned**: both the credential record and the binding are kept, CD's tables and data are **not** deleted, and **enabling again restores the very same token** (the original plaintext keeps working — no CD change).
+- **Permission**: this page is `super_admin` only, and enabling / disabling is likewise `super_admin` only.
+- **You can enable again after the credential was revoked / deleted (re-issue)**: if the `cd-service` token is ⛔ revoked (while the service stays enabled) or 🗑 deleted in the list, the service goes offline immediately — the card turns red ("⚠️ Enabled, credential dead") and the checkbox falls back to **unticked**. **Tick Enable again and confirm to re-issue a new credential in the same transaction** (the old one stays burned and never comes back) — no need to untick first. The confirm dialog flags this as "⓪ re-issue"; remember to update CD's `CI_API_TOKEN` with the new plaintext.
+- **To burn / rotate the credential on purpose**: ⛔ revoke or 🗑 delete that `cd-service` row in the list, then tick **Enable** on the card to have a new token issued (and update CD). **To merely pause it**, untick the card instead (freeze — the credential is left untouched), so re-enabling needs no CD change at all. Mixing the two up costs you either "CD must be reconfigured" or "the old credential comes back to life".
+- **CD's authorization self-check**: CD can skip reading the shared database and use the narrow endpoint `GET /api/integration/services/cd` to learn whether it is authorized and with which provisioning mode (requires the `build.read` scope, already included in CD's service token; not enabled returns 200 + `enabled=false`, while only a mistyped service name returns 404 — the two must never be conflated). Both channels read the same contract data, so switching does not affect the card's state display.
+
+---
+## 7. Admin Pages Overview (Version Compatibility / Security Audit / Monitor Overview / Build Records / Platform Management / Log Center / Data Management)
+
+These pages are mostly **for viewing**. Here is a brief overview of each; details are in the Admin Configuration Manual.
+
+### 7.1 Version Compatibility
+
+Shows the versions of the services this system integrates with (Jenkins / GitLab / Harbor, etc.). Use it to confirm that the integrated services are within the supported range, and to check version compatibility when a feature seems not to work.
+
+### 7.2 Security Audit
+
+Records the system's image **scan / write-back** history (time, project, type, status, image tag, commit SHA, write-back result, etc.). Use it to trace each scan and commit write-back — e.g. when a scan result doesn't show up on Git, check here. It supports filtering by write-back status (success / failed / not written).
+
+### 7.3 Monitor Overview
+
+The dashboard's home view: total mappings, active projects, number of git platforms / image repositories, and the connectivity status of each service (CI / Git / Harbor). A quick look at the system's overall health and scale.
+
+### 7.4 Build Records
+
+"Build Records" (sidebar → Build Records) has two sub-sections:
+
+- **Pull records**: build records the system actively polls from Jenkins / GitLab CI / Gitea Actions — pipeline, status, duration, image tag, log link, etc.
+- **Push records**: build records that your CI reports via Custom_Push.
+
+Use it to review the final results and artifacts (image tags and image digests) of historical builds — the place to answer "which image did this build produce, and what is its content?". The push-records view additionally shows the image digest, making it easy to confirm the actual content of a build artifact. The menu is visible only with the appropriate permission.
+
+### 7.5 Platform Management Page (System Settings)
+
+> Path: sidebar **System Settings → Platform Management** (page ID: `platform-config`). Cards on this page are shown or hidden by role: without the matching permission the card container is not rendered at all.
+
+This page centralizes "which external systems the CI platform integrates, and in which mode it runs". Each card's function and permission gate (matching the actual backend checks — don't guess from the UI):
+
+**① Build Mode (multi-select)** — `ci.mode.edit`
+- Choose which build providers are enabled: `Jenkins` / `GitLab CI` / `Gitea Actions` / `Custom_Push` (push-style CI where your pipeline reports the final build state once). Changes take effect immediately and are stored in `ci_app_settings.build_mode`; the `build_provider` field in mapping management follows this list.
+- **Problem it solves**: gradually migrating your CI system (e.g. Jenkins → GitLab CI) — old and new jobs coexist and can be switched one by one, with no downtime.
+
+**② Platform Connections (v2.10.0)** — `ci.platform-config`
+- A table listing the **address and credentials** of the six platforms — Jenkins / GitLab / GitHub / Gitee / Gitea / Harbor — one row each: URL, username, token / password. Token- and password-type fields show only "configured / not configured", never the plaintext; leave a field empty to keep its current value. A dot plus "✓ configured / ✗ not configured" in the top-right shows whether the row is complete; each row has a "Delete" button, with "Save" at the bottom.
+- **Credentials are stored in the DB (`ci_platform_connections`) and encrypted with `DATA_ENC_KEY`**: changes here write to the DB and take effect immediately — no env edit or restart needed. Older env connection values are migrated once with `php cli/migrate-platform-connections.php`.
+- **Problem it solves**: with several platforms in parallel, quickly add or change a connection; when a webhook / build trigger fails, look here first (is it configured, is the value right) instead of digging through env files.
+
+**③ OIDC / SSO Config Card (v2.10.0)** — `ci.platform-config`
+- Maintains the three SSO items: **issuer** (the externally reachable full URL — must be set explicitly behind a reverse proxy), **id_token TTL** (seconds), and the **client whitelist** (client_id + redirect_uri + secret + owning system + enable toggle; add/remove entries). The secret only shows "configured", never the plaintext; enabling a client requires both secret and redirect_uri, otherwise the save is rejected.
+- **Stored in the DB (`ci_app_settings` / `ci_oauth_clients`) and encrypted with `DATA_ENC_KEY`**; older env values are migrated once with `php cli/migrate-oidc.php`. The signing private key stays in env / files and is not maintained here.
+- **To let Devops-CD sign in with a Glue account**: this card is only the first of four gates — see [9. Signing into Devops-CD with a Glue account](#9-signing-into-devops-cd-with-a-glue-account-fresh-db-to-working) for the full click-through (issuer, the `cd` client, a user's "Access Systems", the integrated service, CD's env) and the error cross-reference table.
+
+**④ Other settings cards** — each with its own permission
+- **Build-record push allowlist** (`ci.build_records.push`): which jobs may report final states via `POST /api/build/{path}/report` — without an allowlist any job can report (the security boundary of push-style CI).
+- Platform-level setting cards such as **stale tag cleanup / build-log backfill / log keyword / log settings** also live on this page (see sections 3.4–3.7).
+
+
+---
+
+### 7.6 The Three Log Pages (Log Center group)
+
+> Path: sidebar **Log Center**: Operation Logs / Build Logs / API Access Logs. The three pages have different data sources and field semantics. When troubleshooting, read them in order: first the operation log to pin down "who did what and when", then the build log or API access log for the technical detail around that timestamp.
+
+**① Operation Logs** — `ci.operation_logs`
+- **Data source**: the `ci_operation_logs` table, written automatically by backend management actions (not forgeable — the writers live in code, never in user-controlled parameters).
+- **Fields**: time / operator (`root` and other admins, or `system` for system-level events such as version-transition audits and cron jobs) / action (`migrate_schema`, `schema_upgrade`, `schema_downgrade`, `rbac_seed_failed`, `backup_database`, …; rendered as localized labels in the UI) / target / detail (JSON: version transitions carry `previous→current`, `seed_mode`, `channel`; backups carry filename and byte size) / IP / result (success ✅ / failure ❌).
+- **Filters**: operator type (admin / system), action name, time range. **Typical usage**: suspect the schema was touched → filter by `schema_downgrade` or `migrate_schema`; suspect the permission seed is incomplete → filter by `rbac_seed_failed`.
+
+**② Build Logs** — `ci.build_logs` (a different table from the operation log!)
+- Raw CI build output, aggregated per job and paginated. The retention days configured under "Log Settings" (section 3.7) control how much data lives here.
+- Image-tag backfill and keyword extraction (sections 3.5 / 3.6) also read from this table.
+
+**③ API Access Logs** — `ci.api_access_logs`
+- A call ledger for the public REST API: time / client / path / status code / duration / caller IP. It answers "have my downstream systems or bots been calling, and how many failed"; combined with rate limiting (429) it helps locate abuse.
+- Retention is likewise controlled by "Log Settings"; `cli/cleanup-api-access-logs.php` (a worker cron job in the distributed variant) performs the offline cleanup.
+
+### 7.7 Data Management Page (Backup / Tables / Migration Mode)
+
+> Path: sidebar **Data Management** (page ID: `system-info`). **Every button on this page is `super_admin` only**; a normal admin sees only the table list and statistics, not the action buttons.
+
+The page has three blocks for three different kinds of operations — do not mix them up:
+
+**① System info card (read-only, `ci.system` permission)** — app version / schema version / seed version / **Migration Mode** (the effective `DB_AUTO_MIGRATE` value: auto = the app creates tables itself; manual = amber hint "tables are provisioned via database/*.sql or cli/migrate.php; the app only seeds") / **Table Consistency** (`schema_list_drift`: green "consistent (with the table definitions in the code)" normally; if it names tables in red, this instance's AppConfig table constants and the table-list probe list are out of sync (an upgrade or hand-patched build bypassed CI), which shows up as **the list missing tables / failing to report a missing table** — upgrade to a build with the fix; table creation and normal operation are unaffected) / database driver / time of the last schema sync. **This card is the first stop when deciding whether a migration is needed.**
+
+**② Table list (read-only)** — each of the 18 business tables is probed for existence and row count, quickly revealing "which table is missing" (the diagnostic entry for empty or half-initialized databases).
+
+**③ Backup & restore (`super_admin`, write operations)**
+- "Backup Database": a full export-style backup (zip), recorded in the operation log; `php cli/backup-db.php --force` is the equivalent CLI (use it for cron).
+- "Restore" is an **offline operation** — restore is not an online button; the zip artifact must be applied with `bin/restore.php` on the server (not shipped in the image, to prevent accidental clicks). The UI only lists and downloads backup artifacts.
+
+**④ Sync Schema (`super_admin`)** — where the "Sync Schema" button from section 3.4 lives: it creates missing tables, adds missing columns and indexes, and converges the RBAC seed to the current code definitions (prune). If the app's DB account lacks DDL privileges the click returns 409 with an actionable hint (use `php cli/migrate.php` instead). **Do not** treat "Sync Schema" as a routine maintenance button — after a normal upgrade it happens automatically (in auto mode, on the first request); manual clicks are only for explicitly converging permissions or aligning after a rollback.
+
+
+
+---
+
+## 8. LDAP Login
+
+Besides built-in accounts, the system supports logging in with enterprise **LDAP / Active Directory** accounts (since v2.6.3). This section covers the usage side; see the Admin Configuration Manual for installation / configuration.
+
+### 8.1 Login order
+
+Once LDAP is enabled, the login check order is: **local account → LDAP → config fallback**. That is:
+1. The local `ci_admin_users` table is checked first;
+2. If the local check fails / no such account, LDAP is checked next;
+3. Only on first deployment (the `ci_admin_users` table is empty) does it fall back to the `app.env` fallback account.
+
+### 8.2 Prerequisites
+
+- An admin has enabled LDAP and completed the connection config (requires PHP's `ldap` extension).
+- **Your account must first be bound by an admin in the system**: LDAP only **verifies whether the password is correct**; it never auto-creates accounts. Only usernames already bound in the backend can log in.
+- Disabled accounts also cannot log in via LDAP.
+
+### 8.3 How to use
+
+1. Open the backend login page.
+2. Enter **the username bound in LDAP and its password** (you log into the bound account, not any arbitrary LDAP user).
+3. After login, the account's permissions and role are still those of the corresponding account inside the system — that is, set up an LDAP user's role and permissions under **User Management** just like any normal user.
+
+---
+
+## 9. Signing into Devops-CD with a Glue account (fresh DB to working)
+
+> Applies to a joint Glue + Devops-CD deployment (where CD's login method is "Sign in with Glue"). Skip this section if you do not run CD.
+
+### 9.1 Know the four gates first
+
+Clicking sign-in in CD → redirect to Glue's authorize page → back to CD to exchange the code for a token → establish a session → re-validate the identity on every request. **Four gates** must all pass:
+
+| Gate | Where to configure | Typical symptom when it is wrong |
+|---|---|---|
+| ① Glue's OIDC client whitelist (the `cd` row) | Glue admin "System Settings → Platform Management → OIDC / SSO Config" | Glue's authorize page returns **400 "invalid OAuth request"** |
+| ② Glue's issuer (the public URL) | Same page (the Issuer field) | CD returns 502 / discovery's `issuer` does not match (worst case: misdiagnosed as a key problem) |
+| ③ The signing-in account's system membership + role | Glue admin "User Management" (Access Systems / role) | Glue's login page **401 `auth.no_ci_access`**; or CD bounces to `/login?error=errors.no_cd_access` / `errors.identity_unavailable` |
+| ④ CD's "integrated service" authorization + `CI_API_TOKEN` | Glue admin "API Management → 🔌 Integrated Services" + CD's `.env` | CD bounces to `/login?error=errors.cd_not_enabled` / `errors.cd_not_deployed` |
+
+**Rule #1 when debugging: look at which side shows the error.** URL on Glue (`/oauth/authorize`) and the error rendered on Glue's login page → check ①②③; the error comes back to CD's login page (`/login?error=...`) → check ③④ and CD's own `.env`.
+
+### 9.2 Five steps from scratch (each with a way to confirm)
+
+**Step 0 · From-scratch prep (fresh database to a bootable state)**
+
+1. Prepare Glue config: `cp config/app.env.example config/app.env`, at minimum set `DATA_ENC_KEY` (`php -r "echo base64_encode(random_bytes(32));"` — missing it is fail-closed).
+2. Prepare the root `.env`: `cp .env.example .env` (same level as `docker-compose.yml`, **not** `config/.env`). For a centralised deployment fill in `DB_*` (`DB_HOST=mysql`, `DB_USER`/`DB_PASS`/`DB_ROOT_PASS`), and pre-place `CD_OIDC_SECRET`, `CD_OIDC_REDIRECT_URI` (real values in Step 1), and `CI_API_TOKEN` (filled back after Step 3 generates it).
+3. Enable CD: edit `docker-compose.yml` and uncomment the `devops-cd` block (commented out by default — CD will not start unless uncommented); CD can also be deployed with a separate Compose file.
+4. Start: `docker compose up -d --build`, then open `http://<glue>/admin` — getting a login page is enough (a fresh database creates its tables and seeds the admin account on first start).
+
+> **You must recreate the container after editing `.env`**: the root `.env` is injected via `env_file` **at container-create time**, so after editing you must `docker compose up -d` (or a full-stack `down && up`) to recreate for it to take effect; `docker compose restart` reuses the old environment and does **not** re-read `.env`. In a joint deployment that includes CD, the CD container must be recreated too (if CD uses a separate Compose file, run `up -d` in its directory). See the FAQ entry "Why doesn't `restart` pick up my changes to the root `.env`?".
+
+**Step 1 · Configure OIDC / SSO in the Glue admin**
+Path: "System Settings → Platform Management → **OIDC / SSO Config**".
+
+1. **Issuer**: the **externally reachable full URL** of Glue (e.g. `https://glue.example.com`), **identical to CD's `OIDC_ISSUER`**.
+   - ✅ Confirm: `curl -s https://glue.example.com/.well-known/openid-configuration | jq .issuer,.jwks_uri` — both values must be **external addresses** (never `172.x.x.x` or `devops-glue`).
+   - ❌ Left empty: Glue derives it from the incoming request (behind a reverse proxy that is usually an internal address) → CD's discovery check fails, and the symptom looks like "the key is wrong".
+2. **The `cd` client row** (if missing, click "➕ Add client" and use `client_id = cd`):
+
+| Field | What to fill in | Consequence of getting it wrong |
+|---|---|---|
+| Redirect URI | CD's `CD_OIDC_REDIRECT_URI` verbatim (e.g. `http://cd.example.com/api/auth/oidc/callback`) | Compared **character for character** (scheme / host / port / path); one character off → 400 on the authorize page |
+| Secret | Identical to CD's `CD_OIDC_SECRET` | Mismatch → Glue answers `invalid_client` (401) when CD exchanges the token → CD says "unified login service temporarily unavailable" |
+| Owning system | **`cd`** | An empty value is stored as `ci`, which only affects "CD-only" accounts (see 9.3) |
+| Enabled | Tick it | Unticked = the client does not exist → also a 400 |
+
+   - The backend blocks the save when **"Enabled" is ticked but Secret / Redirect URI is empty → 400** (so a client is never "enabled and instantly dropped" by the fail-closed filter).
+   - ✅ Confirm: after saving, the row shows Secret "configured" plus the `✓ database` badge, and `cd` appears in the list.
+3. **id_token TTL**: defaults to 3600 seconds; normally leave it alone.
+
+> On a fresh database env can seed this automatically (see the FAQ entry "do I still have to run a migration by hand"). **As soon as this page holds a hand-made row, the auto-seeder stands down** and will not overwrite your edits here.
+
+**Step 2 · Have an account that may sign into CD**
+In "User Management → Add user", watch the **"Access Systems"** field:
+
+- Choose **"CD Only"** (`cd`) or **"CD + CI"** (`cd,ci`) — both contain `cd` and can sign into CD;
+- Choosing **"CI Only"** (`ci`) → CD login is refused: Glue's login page shows 401 `auth.no_ci_access`, and CD bounces to `/login?error=errors.no_cd_access`;
+- **The role must exist**: after login CD queries Glue's `GET /api/rbac/roles/{role}/permissions`, and **a missing role = 404 = login refused** (CD reports `errors.identity_unavailable`). When renaming a role, update the users that reference it;
+- The seeded admin (`ci,cd`) can always sign into CD — the easiest account for a smoke test.
+
+**Step 3 · Enable the "integrated service" in the Glue admin (authorize CD)**
+Path: the **🔌 Integrated Services** card at the top of the "**API Management**" page → tick "Enable" on `CD 部署服务` (CD deployment service) → confirm.
+
+- In the same transaction Glue issues a scope-limited service token (named `cd-service`, with `build.read` / `build.write` / `git` / `rbac.user.write` / `registry.read`);
+- **The plaintext is shown only once** — copy it into CD's `CI_API_TOKEN`;
+- Ticking "Enable" is also the moment CD is authorized; **table creation is performed by CD itself per its migration mode (not by Glue)**: under `provision=auto` (default, following `DB_AUTO_MIGRATE=true`) CD creates its tables in the shared database automatically, whereas under `provision=manual` the operator must first run `../devops_cd/database/init_mysql.sql` by hand; if the tables are not ready CD's login reports `cd_not_deployed` (a prerequisite for CD to work at all);
+- ✅ Confirm: the card reads "✅ enabled" and `cd-service` appears in the token list;
+- ❌ Not enabled: CD's deployment gate blocks the login flow and bounces to `/login?error=errors.cd_not_enabled`;
+- To pause it, untick the box (freeze: the credential is kept, re-ticking restores the **same** token and CD needs no changes); to retire or rotate it, ⛔ revoke that token in the list and tick "Enable" again to reissue (remember to update CD).
+
+**Step 4 · CD's `.env` (one-to-one with Glue)**
 
 ```ini
-OIDC_RSA_PRIVATE_KEY=
+OIDC_ISSUER=https://glue.example.com          # = the Issuer from Step 1 (character for character)
+CD_OIDC_SECRET=<the cd client's Secret from Step 1>   # character for character
+CD_OIDC_REDIRECT_URI=http://cd.example.com/api/auth/oidc/callback   # = the Redirect URI registered in Step 1
+CI_API_URL=http://<glue>/                      # Glue address (a service name works inside the container network)
+CI_API_TOKEN=dg_xxx                            # the cd-service plaintext from Step 3
+CD_API_TOKEN=<CI→CD inbound token, same value on Glue's side>
+SECRET_KEY=<openssl rand -base64 32>           # required for container deployments
+DB_DRIVER / DB_HOST / DB_NAME / DB_USER / DB_PASS   # shared or separate database
 ```
 
-Then recreate the containers: `docker compose up -d --force-recreate web worker`.
+> **`CD_OIDC_SYSTEM` is not a CD setting**: CD's code never reads it, so putting it in CD's `.env` has no effect; it is only an optional input to Glue's "env → DB" seeding (see 9.3).
+> If any of `OIDC_ISSUER` / `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` is missing, the compose pre-flight aborts the start (bare metal logs an ERROR at startup) and the login page names the missing items (`errors.oidc_not_configured`).
 
-> The compose pre-flight check covers this: when `OIDC_RSA_PRIVATE_KEY` is non-empty and does not start with `-----BEGIN`, `docker compose up` aborts with a clear message instead of starting a broken instance.
+**Step 5 · Walk through it and confirm**
+1. Open CD's login page → click "Sign in with Glue" → it should 302 to Glue's `/oauth/authorize?client_id=cd&...` and render the **login form** (not a 400);
+2. Enter the account from Step 2 → success 302s back to CD and lands on the home page;
+3. If it fails, locate it with the table in 9.4.
 
-> Every trap on this path now reports in place and leaves a log line — no more guessing:
-> - **a 500 always leaves a log**: the error handler records uncaught exceptions as `ERROR` with class / file:line / method / path / stack trace, so `docker compose logs web | grep -i 'OIDC\|error'` or a search for `/oauth/token` in the application log finds it;
-> - **the signing key set to a non-PEM placeholder**: it throws `OIDC: OIDC_RSA_PRIVATE_KEY …` before signing, and the startup self-check warns about it earlier still;
-> - **an unreadable key file** (typically `root:root 0600`): no longer silently swapped for an in-memory key (which flaps `kid` and makes verification fail at random) — it throws `OIDC: 私钥文件不可读：/data/cache/oidc_rsa.pem`;
-> - **an unwritable key file**: it also fails loudly and points at `chown www-data:www-data <dir>`;
-> - **CD's login page separates upstream failures**: a Glue 5xx now reports "the unified login service returned a server error … check the Glue container log" instead of reusing the generic "cannot reach Devops-Glue" line.
+### 9.3 Why `CD_OIDC_SYSTEM` is optional
 
-**Two easy traps (Docker Desktop / WSL2)**:
-
-1. `config/app.env` is a **single-file bind mount** — **do not** edit it with `sed -i` or by "saving" from an editor: that swaps the inode, breaks the mount, and the container fails to start (`no such file or directory`). Write in place instead (e.g. `sed 's#old#new#' f > /tmp/x && cat /tmp/x > f`), or re-bind with `docker compose up -d --force-recreate web worker` after editing.
-2. The file behind `OIDC_KEY_FILE` must be **readable** by the php-fpm user (`www-data`). If it was ever generated as root (e.g. by hand-running a CLI via `docker exec`), it becomes `root:root 0600`, `www-data` cannot read it, the key is regenerated in memory on every request, `kid` changes each time (JWKS flapping), and CD's signature verification fails every time. Fix it with:
-   `docker exec <web-container> chown www-data:www-data /data/cache/oidc_rsa.pem`
-   When php-fpm generates it normally, it is already owned by `www-data` — no action needed.
-
-### Q: Why doesn't `restart` pick up my changes to the root `.env`?
-
-The root `.env` (`DB_*` / `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` / `CI_API_TOKEN` / `SECRET_KEY`, etc.) is injected into the container as **real environment variables** by Compose's `env_file` **at container-create time**. `docker compose restart` only stops and starts the same container — the env vars were baked in at creation and are **not re-read from `.env`** — so after editing and restarting, the app still sees the old values (classic symptom: you set `CI_API_TOKEN`, restart CD, and it still complains about a bad token — you must `down` then `up` for it to take effect).
-
-The correct approach: after editing the root `.env`, run `docker compose up -d` (or a full-stack `docker compose down && docker compose up -d`) to **recreate the containers**; Compose compares the `env_file` content hash and automatically recreates the changed containers (data volumes are preserved by default). Add `--force-recreate` to force a full rebuild.
-
-In a joint deployment that includes CD, **do not recreate only web/worker**: `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` / `CI_API_TOKEN` are all read by the CD container via `env_file`, so omitting CD leaves it in the same "set the token, still need down-then-up" trap. Recreate scope by deployment shape:
-- CD and CI share one Compose file (uncomment `devops-cd`): `docker compose up -d --force-recreate web worker devops-cd`;
-- CD is a separate Compose file: go to the CD directory and run `docker compose up -d` there.
-
-> Contrast: `config/app.env` is a bind-mount file that Glue reads live through `EnvFileLoader` at startup, so editing it and running `restart web` is enough (but do **not** edit it with `sed -i` — that swaps the inode and breaks the mount, see the next entry).
-
-### Q: Login works without `CD_OIDC_SYSTEM=cd` — why?
-
-Because it is **not a CD-side setting at all**, and the problem it addresses already has fallbacks:
-
-- **CD never reads it**: CD only requires `OIDC_ISSUER` / `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` (its `oidc_client_id` is hard-wired to `cd` in `backend/config.py`, and the compose pre-flight checks only those three). Writing `CD_OIDC_SYSTEM=cd` into CD's `.env` does nothing.
-- **Glue reads it only during "env → DB" seeding**: it sets the **`system` (owning system)** column of the `cd` row in `ci_oauth_clients`. At runtime Glue does not read it either.
+- It is **not a CD-side setting**: CD reads only `OIDC_ISSUER / CD_OIDC_SECRET / CD_OIDC_REDIRECT_URI` (`client_id` is hard-wired to `cd`), so putting it in CD's `.env` does **nothing**;
+- It is an input to **Glue's** "env → DB" seeding: it sets the **"Owning system"** column of the `cd` row in `ci_oauth_clients`. Glue does not read it at runtime either;
 - **Login works without it** for two reasons:
-  1. since **v2.11.2** both the auto-seeder and `cli/migrate-oidc.php` **default the `cd` client's owning system to `cd`** (the older migration script stored an empty value as `ci` — that is when you had to set it explicitly);
-  2. even if the row ended up as `ci`, **any account whose `systems` contains `ci` passes** — Glue's seeded admin is `ci,cd`, which is why signing in as admin always works.
-- **The only case that bites**: a **CD-only account** (User Management → "Access Systems = CD Only") signing into a `cd` client whose **owning system is `ci`** → Glue's login page returns 401 `auth.no_ci_access`. Fix: set that row's "Owning system" to `cd` and save — **no env change, no restart**.
+  1. since v2.11.2 both the auto-seeder and `cli/migrate-oidc.php` **default the `cd` client's owning system to `cd`** (the older migration script stored an empty value as `ci`);
+  2. even if the row ended up as `ci`, any account whose **Access Systems contains `ci`** passes — the seeded admin is `ci,cd`, which is why logging in as admin always works.
+- **The case that actually bites**: a **CD-only account** (Access Systems = "CD Only") signing into a `cd` client whose **Owning system is `ci`** → Glue's login page returns 401 `auth.no_ci_access`. Fix: set that row's "Owning system" to `cd` and save — **no env change, no restart**.
+- Conclusion: a new deployment **can leave `CD_OIDC_SYSTEM` unset entirely**; it only matters when you seed from env and want to state the ownership explicitly. **The correct way to set ownership is the client's "Owning system" field in the console** (the DB wins) — see [Section 10](#10-migrating-from-env-vars-to-the-console-ui-first) for the env migration/cleanup order.
 
-Conclusion: a new deployment can leave `CD_OIDC_SYSTEM` unset; it only matters when seeding from env and wanting the ownership stated explicitly. Full walk-through: User Manual section 9.
+### 9.4 Symptom → cause → fix (one-page cross-reference)
 
-### Q: Brand-new database + brand-new CD — which items do I configure in the Glue console to reach a working login?
-
-CD login has to pass **four gates**; the missing one determines which side reports the error (always check which side first, then use the table):
-
-| Gate | Where in the Glue console | What you see when it is missing |
-|---|---|---|
-| ① The `cd` client row (secret / redirect_uri / enabled) | System Settings → Platform Management → **OIDC / SSO Config** | Glue's authorize page: **400 "invalid OAuth request"** |
-| ② The Issuer (Glue's public URL) | Same page (Issuer field) | CD reports 502 / discovery's `issuer` does not match (looks like "the key is wrong") |
-| ③ The account's "Access Systems" includes CD, and its role exists | **User Management** | Glue's login page: 401 `auth.no_ci_access`; CD bounces to `/login?error=errors.no_cd_access` or `errors.identity_unavailable` |
-| ④ The integrated service is enabled + `CI_API_TOKEN` | **API Management → 🔌 Integrated Services** (+ CD's `.env`) | CD bounces to `/login?error=errors.cd_not_enabled` / `errors.cd_not_deployed` |
-
-Shortest path (details and per-step verification commands: User Manual section 9):
-
-1. On "OIDC / SSO Config" set **Issuer = Glue's public URL**; add a `cd` client whose **Redirect URI / Secret match CD's `CD_OIDC_*` character for character**, set **Owning system = `cd`**, tick **Enabled** and save.
-2. In "User Management" make sure the account's **"Access Systems" includes CD** ("CD Only" or "CD + CI"), and that its **role exists** (the seeded `ci,cd` admin is the easiest).
-3. On the "API Management" page, tick "Enable" on the **🔌 Integrated Services** card → **copy the plaintext token, which is shown once** → paste it into CD's `CI_API_TOKEN` (ticking it is also what creates CD's tables).
-4. In CD's `.env` mirror `OIDC_ISSUER` / `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` from step 1, plus `CI_API_URL` / `CI_API_TOKEN` / `CD_API_TOKEN` / `SECRET_KEY` / `DB_*`.
-5. Click "Sign in with Glue": it should land on Glue and render the **login form** (not a 400), then 302 back to CD's home page.
+| Symptom | Shown on | Cause | Fix |
+|---|---|---|---|
+| 400 "invalid OAuth request (client_id or redirect_uri mismatch)" | Glue's authorize page | The `cd` row is missing / not enabled / Secret or Redirect URI empty (dropped) / Redirect URI not byte-identical to what CD sends | Step 1, item 2 |
+| Login page 401 `auth.no_ci_access` | Glue's login page | The account's "Access Systems" lacks `cd`, or the client's "Owning system" is not the account's system | Step 2 / 9.3 |
+| "unified login service temporarily unavailable" + CD log `token 端点返回 HTTP 500` | CD | Glue returned 500 while exchanging the token, usually the **signing key** (`OIDC_RSA_PRIVATE_KEY` not a PEM / `OIDC_KEY_FILE` unreadable) | Read Glue's log (5xx are always logged since v2.11.2); follow the private-key FAQ entry |
+| "the unified login service returned a server error" (upstream 5xx) | CD | Same as above; CD now separates "upstream 5xx" from "cannot reach" | Look at Glue's ERROR log |
+| "unified login service temporarily unavailable" (cannot reach) | CD | CD cannot reach Glue (network / DNS / port) or discovery fails | From inside CD: `curl <OIDC_ISSUER>/.well-known/openid-configuration` |
+| Bounces to `/login?error=errors.no_cd_access` | CD | The account's "Access Systems" lacks `cd` (CD re-validation refuses it) | Step 2 |
+| Bounces to `/login?error=errors.identity_unavailable` | CD | The account was deleted in Glue / **the role is dangling** (deleted or renamed) | Fix the user's role |
+| Bounces to `/login?error=errors.cd_not_enabled` | CD | The integrated service is not enabled in Glue (CD not authorized) | Step 3 |
+| Bounces to `/login?error=errors.cd_not_deployed` (with missing tables) | CD | Enabled, but CD's tables are not fully created | Step 3 (ticking "Enable" creates them), or create them as prompted |
+| Bounces to `/login?error=errors.oidc_not_configured` (with missing items) | CD | CD's `.env` lacks `OIDC_ISSUER` / `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` | Step 4 |
+| Login succeeds, then immediately 401 / "service unavailable" | CD | Wrong or revoked `CI_API_TOKEN` → identity re-validation fails | Re-fetch it from "Integrated Services" (re-ticking "Enable" reissues) |
 
 Three self-check commands:
 
 ```bash
-# (1) issuer / jwks_uri must both be external addresses
+# (1) discovery's issuer / jwks_uri must both be external addresses
 curl -s https://glue.example.com/.well-known/openid-configuration | jq .issuer,.jwks_uri
-# (2) the cd client is registered: this must render the login form, not a 400
-curl -s -o /dev/null -w '%{http_code}\n' "https://glue.example.com/oauth/authorize?response_type=code&client_id=cd&redirect_uri=<CD callback>&scope=openid+profile+email+groups&state=x"
+# (2) the cd client is registered: the authorize page should render the login form, not a 400
+curl -s -o /dev/null -w '%{http_code}\n' "https://glue.example.com/oauth/authorize?response_type=code&client_id=cd&redirect_uri=http://cd.example.com/api/auth/oidc/callback&scope=openid+profile+email+groups&state=x"
 # (3) the integrated service is authorized (using the cd-service plaintext)
 curl -s -H "Authorization: Bearer dg_xxx" http://glue.example.com/api/integration/services/cd | jq .enabled
 ```
 
-### Q: Signing into CD with a Glue account is refused: `auth.no_ci_access` vs `errors.no_cd_access` vs `errors.identity_unavailable`?
-
-The three keys come from **different sides** and mean different things — do not conflate them:
-
-| What you see | Shown on | Meaning | Fix |
-|---|---|---|---|
-| 401 `auth.no_ci_access` | **Glue's login page** (CD has not been reached yet) | The client's declared owning system does not match the account's `systems`: the account lacks `cd`, or the `cd` client's owning system was stored as `ci` | In "User Management" add CD to the account's "Access Systems"; or set the `cd` client's "Owning system" to `cd` (see the `CD_OIDC_SYSTEM` question) |
-| `/login?error=errors.no_cd_access` | **CD's login page** | CD's own re-validation (`_has_system(systems, 'cd')`) refuses it: the account's `systems` in Glue does not contain `cd` | Same fix; after the change it takes effect **within one re-validation window (60s by default)** — otherwise sign in again |
-| `/login?error=errors.identity_unavailable` | **CD's login page** | The account was deleted in Glue, or **the role is dangling** (role deleted/renamed → `GET /api/rbac/roles/{role}/permissions` returns 404) — CD is **fail-closed** here and never downgrades to "zero permissions" | Point the user at a role that **exists**; once the role row is back it recovers within one window |
-
-Two notes:
-
-- Glue's `systems` is the **"Access Systems"** field ("CI Only" / "CD Only" / "CD + CI"); to sign into CD it must be one of the two **containing `cd`**;
-- If the page instead reports a "server error", it is an upstream failure rather than an authorization problem — see the next question and the "unified login service temporarily unavailable" one.
-
-### Q: CD reports "CD not enabled / not deployed" (`errors.cd_not_enabled` / `errors.cd_not_deployed`)?
-
-These are CD's **deployment gates**: before letting a login through, CD asks Glue whether the service is authorized and whether CD's tables exist.
-
-- `errors.cd_not_enabled`: **the integrated service is not enabled in Glue** (= Devops-CD has not been authorized to co-exist with this platform). Fix: Glue console → "**API Management**" → the **🔌 Integrated Services** card at the top → tick "Enable" on `CD 部署服务` → confirm. The same transaction issues the service token (**plaintext shown once** — paste it into CD's `CI_API_TOKEN`).
-- `errors.cd_not_deployed`: **enabled, but CD's business tables are not fully created** (the message lists the missing tables). Normally ticking "Enable" creates them using the current migration mode; if a table is still missing, create it as prompted or tick "Enable" once more.
-- Immediately 401 / "service unavailable" **after** a successful login: usually a wrong or revoked `CI_API_TOKEN` (CD re-validates identities via Glue's `/api/rbac/*`). Re-fetch it from the Integrated Services card — unticking the box only **freezes** it (credential kept, re-ticking restores the **same** token and CD needs no changes); ⛔ revoking it in the token list and then ticking "Enable" **reissues a new credential** (update CD afterwards).
-- These actions are visible to `super_admin` only.
-
-### Q: Error: "DB_DRIVER must be sqlite or mysql"?
-
-`DB_DRIVER` in `app.env` is missing or misspelled. Make sure the value is exactly `sqlite` or `mysql`.
-
-### Q: SQLite error: "unable to open database"?
-
-The directory that holds the database file is not writable by the runtime user. The path depends on how you deploy:
-
-- **Bare metal**: default is `config/data/data.db` (when `DB_PATH` is unset). Make `config/data/` writable by the PHP user: `chmod 755 config/data/` (do not use 777).
-- **Docker**: the image sets `DB_PATH=/data/db/data.db`, and compose bind-mounts `./data/db:/data/db`. The entrypoint chowns that directory to `www-data`; you usually do not need a manual chmod. If it still fails: ensure `./data/db` exists on the host and `/data/db` inside the container is owned by `www-data`.
-
-If an old container stored the DB in the writable layer and you are adding the `./data/db` mount now, the empty host directory hides the old file. Copy it out first: `docker cp <old-container>:/data/db/data.db ./data/db/data.db`, then recreate.
-
-### Q: How to switch from SQLite to MySQL?
-
-1. Update `app.env` with `DB_DRIVER=mysql` and MySQL connection details
-2. If you have existing SQLite data, manual migration is needed (no automatic migration between drivers)
-3. Tables are auto-created in MySQL on first boot (`DB_AUTO_MIGRATE=true`)
-
 ---
 
-## Build & CI
+## 10. Migrating from env vars to the console (UI first)
 
-### Q: Which CI systems are supported?
+> Applies when upgrading from a pre-v2.10.0 version, or on a first joint deployment when you are unsure whether a value belongs in env or in the console.
+> One-line principle: **the database is the single source of truth for connection-type settings — maintain them in the console UI; env is only a one-time migration input.** Keeping them in config files serves no purpose and misleads troubleshooting ("I changed the env var, so why does nothing happen?").
 
-Devops-Glue integrates via two complementary CI modes, so **theoretically all CI systems are supported**:
+### 10.1 First, tell the two apart
 
-- **Pull-based CI (built-in)**: controlled by the enabled CI source set, with built-in support for **Jenkins**, **GitLab CI**, and **Gitea Actions**:
-  - `jenkins` — Jenkins
-  - `gitlab_ci` — GitLab CI
-  - `gitea_ci` — Gitea Actions
-  - (multi-select, stored as a comma-separated set)
-- **Push-based CI (Custom_Push)**: controlled by the independent `custom_push_enabled` switch. Users report build results by calling `/api/build/{path}/report` from their own CI scripts, so **any CI tool** (GitHub Actions, Drone, Gitee Go, Travis CI, CircleCI, self-hosted scripts, etc.) can be integrated.
-
-### Q: build_mode switch doesn't take effect?
-
-Check if the `build_provider` field of each mapping item matches the actual build system. The `build_provider` field in the mapping table determines which CI system handles that project.
-
-### Q: Error: "Build system 'xxx' not configured"?
-
-The selected `build_mode` enables a system whose platform connection is not configured yet (maintained on the admin "System Settings → Platform Management → Platform Connections" page, stored in the `ci_platform_connections` DB table):
-- `jenkins` → requires the Jenkins URL
-- `gitlab_ci` → requires the GitLab URL + token
-- `gitea_ci` → requires the Gitea URL + token
-
-### Q: Build trigger timeout (504)?
-
-Triggering a build is a synchronous HTTP request, and the per-CI timeouts are fixed in code: Jenkins **30 s** (`JenkinsService`), GitLab CI / GitHub Actions / Gitea Actions **15 s**, Harbor **10 s**. Exceeding it returns 504 and **no environment variable affects it**. A 504 usually means Jenkins itself is slow, or nginx / PHP-FPM timed out first — check Jenkins latency or raise the gateway timeout.
-
-### Q: Pipeline list is empty?
-
-- Jenkins: verify the Job exists and has run at least once
-- GitLab CI: verify the project path and permissions are correct
-- Confirm the `job_name` or `current_path` in the mapping table matches reality
-
-### Q: How does concurrent Jenkins + GitLab CI support work?
-
-The system abstracts both through the `BuildProvider` interface. Each record in `ci_job_git_map` specifies its `build_provider`, and API calls are automatically routed to the corresponding build engine.
-
-### Q: How to configure a Jenkins job to work with parameterized Git branches?
-
-Devops-Glue passes branch info to Jenkins via build parameters. Your Jenkins job must be set up to accept them:
-
-1. **Install Git Parameter plugin** in Jenkins (if not already installed)
-2. In the job configuration, add a **Git Parameter** build parameter:
-   - Name: e.g., `branch` or `git_branch`
-   - Parameter Type: `Branch`
-   - Default Value: `main`
-3. Under **Source Code Management → Git → Branches to build**, set:
-   - Branch Specifier: `${branch}` (your parameter name)
-4. In the Git Parameter **Advanced** settings:
-   - Branch Filter: `origin/(.*)`
-
-This tells Jenkins to accept any branch passed via the build parameter, rather than building a fixed branch. When devops-glue triggers a build, it passes the selected branch as the parameter value.
-
-### Q: Trigger build fails with "branch not found"?
-
-- Ensure the Git Parameter plugin is installed and configured in the Jenkins job
-- Verify the parameter name in the Jenkins job matches what devops-glue passes
-- Check that the Branch Filter regex is correct: `origin/(.*)` matches all remote branches
-
-### Q: What is Custom_Push mode?
-
-Custom_Push is a push-based CI mode where users push build status, log URL, and image tags to Devops-Glue via their own CI scripts. Devops-Glue only stores metadata and log URL pointers, does not participate in builds or store log content. Enabled via admin panel checkbox, no code changes needed.
-
-### Q: How does Custom_Push differ from Jenkins/GitLab CI?
-
-Jenkins/GitLab CI are pull-based CI where Devops-Glue calls CI APIs to trigger builds and fetch status. Custom_Push is push-based CI where user CI pushes status to Devops-Glue. Both can be enabled simultaneously (orthogonal design): `build_mode` controls pull-based CI, `custom_push_enabled` independently controls push-based CI.
-
-### Q: Why doesn't Custom_Push store build logs?
-
-Because Devops-Glue cannot verify the authenticity of build results, logs as evidence must be held by the executor (user CI). Devops-Glue only stores `log_url` pointers and proxies log content, ensuring evidence chain trustworthiness.
-
-### Q: Why must pipeline_iid be an integer?
-
-To align with existing `ci_pipeline_artifacts` table constraints, `pipeline_iid` must be an integer type. User CI must provide a unique integer build ID. Duplicate reports with the same `(job_name, pipeline_iid)` overwrite (UPDATE) the existing record.
-
-### Q: How to configure Custom_Push?
-
-`settings.php` comes with `CustomPushBuildProvider` configured by default, ready out of the box. Enable via admin panel checkbox. Custom variables (like `env`) are declared in the `variables` array in `settings.php` and automatically displayed on the frontend.
-
----
-
-## Mapping Management
-
-### Q: What is a "mapping"?
-
-A mapping is the relationship between a Jenkins Job / GitLab CI project, a Git repository, and a Harbor registry. The core table is `ci_job_git_map`, editable through the admin UI.
-
-### Q: What do I need to fill in when manually adding a mapping?
-
-| Required | Description |
-|---|---|
-| Job Name | Jenkins job name or GitLab CI full project path |
-| Git Platform | gitlab / github / gitee / gitea |
-| Build Provider | jenkins / gitlab_ci |
-| Git Remote URL | Repository HTTP/SSH address |
-| Git Repo Path | e.g., `tools/my-project` |
-| Registry Repository | Format `team/project/image` (at least two path segments) |
-
-### Q: What does "Auto Discover" do?
-
-Scans all projects for the currently enabled CI sources, auto-extracts Git repository information, and imports them into `ci_job_git_map` with one click.
-- **Jenkins**: scans all Jobs, parses SCM configuration to extract Git info
-- **GitLab CI**: scans all project repositories via GitLab API
-- **Gitea Actions**: scans all accessible repositories via Gitea API
-
-### Q: Can't find a matching mapping for a project?
-
-- Verify `job_name` or `current_path` exactly matches the actual value
-- Verify the mapping status is `active`
-- Verify `build_mode` is correct (e.g., with only `jenkins` enabled, mappings with `build_provider=gitlab_ci` are filtered out)
-
-### Q: Why don't mapping changes take effect immediately?
-
-The mapping list has a 30-second cache (`ci_cache` table, key=`map_list_{enabled-set}`). Wait 30 seconds for auto-refresh; the cache is also invalidated automatically on any mapping change.
-
-### Q: Duplicate entries appear in "Auto Discover" when multiple CIs are enabled?
-
-With multiple CI sources enabled, the same repository may be discovered under several sources (e.g. Jenkins and Gitea Actions). Only one entry stays "active" — the same repository is deduplicated by normalized remote (host + path, port ignored). After enabling one entry, the others for that repository are auto-hidden; reverting to "pending" status shows them again. This is expected behavior.
-
-### Q: What is the "pending" mapping status?
-
-Mappings imported by Auto Discover start in "pending" and must be manually activated (status becomes `active`) before they are used by the API and homepage. Manually added mappings can be activated directly.
-
-### Q: Do I need to fill in the `api_version` mapping field?
-
-No. `api_version` is metadata only; it does not affect actual API routing (routes are hardcoded in each Service). You can omit it.
-
----
-
-## Authentication & Permissions
-
-### Q: What are the default credentials?
-
-`app.env` values for `ADMIN_USER` / `ADMIN_PASSWORD`. The user is created automatically on first boot and written to the `ci_admin_users` table; thereafter the DB takes precedence.
-
-### Q: Login always returns 401?
-
-The password in `app.env` and the password in `ci_admin_users` table are out of sync.
-
-**Solution:**
-- Reset via an offline patch — contact the author to obtain it
-- Or change the password through the admin panel (if you can still log in)
-
-### Q: How to obtain and renew tokens?
-
-The login endpoint `POST /api/admin/login` returns a 64-character hex token valid for 24 hours. Re-login after expiration. Changing the password invalidates all existing tokens.
-
-### Q: What roles are available?
-
-The system has a role-based access control (RBAC) system. **Everything is data-driven: permission keys and implied rules are stored in DB and fully manageable from the admin UI.** There is only one built-in system role:
-
-| Role | Type | Editable | Description |
-|---|---|---|---|
-| `super_admin` | System | No | Full access to all CI and CD features, including user and role management |
-
-All other roles are custom roles created by administrators. You can create any number of roles and assign permissions to them.
-
-### Q: How are permissions organized?
-
-Permissions are divided into **CI** and **CD** categories with a two-level hierarchy (parent/child menus):
-
-**CI (8 permissions — no hierarchy):**
-- Full Admin Access, User Management, Manage Admin Accounts
-- Edit Mappings, Edit Platform Versions, Modify Build Mode
-- Auto Discovery, Trigger Build
-
-**CD Level 1 (8 permissions — top-level menus):**
-- Build Management, Deploy Management, Server Management
-- Web Shell, Deploy Records, Image Registry
-- Resource Monitor, Notification Management
-
-**CD Level 2 (9 permissions — sub-items):**
-- Deploy: Single Machine, Docker, K8S
-- Monitor: App Resources, System Resources, Custom Resources, Alert Rules
-- Notification: Bot Config (`cd.bot`), WebHook Config (`cd.webhook`)
-
-Total: **25 built-in permissions**. The permission system is fully data-driven. Adding a new CD menu permission can be done two ways:
-
-- **Recommended (no code):** Admin UI → Permission Registration → fill in `perm_key` + `description` + `parent_key` → on Implied Rules page add a child→parent rule → done, not a single line of code changed
-- **Persistent seed (with code):** Update `DEFAULT_PERMISSIONS` + `IMPLIED_PERMISSIONS` in `AppConfig.php` + i18n `role.perm_{key}` (dots become underscores) in both `lang/*/messages.php`, restart backend for auto-UPSERT
-
-### Q: What are "implied permissions"?
-
-Implied rules live in the dedicated `ci_implied_rules` table (`source_key` → `target_key`), meaning "having A automatically grants B". Direction **MUST strictly follow**:
-
-- ✅ **Child → Parent**: e.g. having `cd.bot` automatically shows the parent `cd.notification-manage` menu
-- ❌ **Parent → Child (prohibited)**: adding this direction causes a reverse-dependency bug: "child permissions cannot be revoked while the parent menu is retained"
-
-**Built-in implied rules:**
-- All `cd.deploy.*` → `cd.deploy-manage`
-- All `cd.monitor.*` → `cd.resource-monitor`
-- `cd.bot` / `cd.webhook` → `cd.notification-manage`
-- `cd.build-manage` → `ci.trigger` (Build Management implies Trigger Build — a special cross-module rule)
-
-Implied rules can be added/removed dynamically via the Admin UI → Implied Rules page. No code changes required.
-
-> **Note:** The **built-in implied rules above are seeded with the system and cannot be deleted** (shown with 🔒). Only rules added by a user via the Implied Rules page can be deleted.
-
-### Q: What does the "Type" column (Built-in / Registered) in the permission list mean?
-
-Permissions fall into two categories:
-
-- **Built-in**: seeded by the system (`AppConfig::DEFAULT_PERMISSIONS`), required for the system to run, and **cannot be deleted** (shown with 🔒 and no delete button).
-- **Registered**: added dynamically via "Permission Management → Permission Registration", and **can be deleted** (requires the `ci.permissions.register` permission on the current account).
-
-### Q: Why is the "Registered At" column empty (`—`)?
-
-Built-in permissions are written by the seed data and have no registration time (`created_at` is empty), so they show `—`. Only permissions added via "Permission Registration" have a real registration time. Re-registering the same permission key only updates the description/parent key and preserves the first registration time.
-
-### Q: Why can't I see the delete button on a permission?
-
-Both conditions must be met: ① the permission is "Registered" (built-in permissions cannot be deleted); ② the current account has the `ci.permissions.register` permission. Without it, even calling the delete endpoint directly returns 403.
-
-> Deleting a registered permission cascades and cleans up related records in `ci_role_permissions` and `ci_implied_rules`.
-
-### Q: How to create a custom role?
-
-1. Log in with an account that has `ci.users.manage_admin` (typically `super_admin`)
-2. Go to "Role Management"
-3. Click "Create Role", enter a role name and description, check the permissions you want to grant
-4. Save — the backend **auto-expands implied permissions** before writing; the role appears immediately in the role list and user creation dropdown
-5. When updating later, any `permissions` array (even empty) passed in fully replaces the role's permission set
-
-### Q: Why can't I edit or delete the super_admin role?
-
-`super_admin` is a system role (`is_system=1`). System roles:
-- Cannot be edited or deleted from the UI (locked with a padlock icon)
-- Have `'*'` as their permission set (always includes all permissions — no need to list every key)
-- Their description is rendered via i18n (`user.role_super_admin`), not stored in the database
-
-### Q: Why does a role show `user.role_xxx` instead of a readable name?
-
-The display name for system roles comes from i18n translation keys (`user.role_{name}`). If you see a raw key like `user.role_builder`, it means the translation is missing. Add the corresponding key in `lang/zh_CN/messages.php` and `lang/en/messages.php`. Custom roles use their `description` field from the database.
-
-> **Permission display names** follow the same pattern: the permission picker reads Chinese labels from the `role.perm_{key}` (dots → underscores) i18n key. For permissions dynamically registered via Admin UI's "Permission Registration", the `description` field is used first, then falls back to the raw key if the i18n entry is missing.
-
-### Q: What is `/api/admin/me/permissions`?
-
-`GET /api/admin/me/permissions` returns the current user's role and permission list. It only requires a valid Bearer token — **no admin privileges needed** (this is exactly how the CD frontend retrieves permissions).
-
-Response format:
-```json
-{
-  "role": "deployer",
-  "permissions": ["ci.trigger", "cd.build-manage"]
-}
-```
-
-For `super_admin`, `permissions` is `"*"` (wildcard meaning all permissions). **For all other roles, the returned array is already the final implied-expanded set** — callers can just use `includes()`, no client-side expansion needed.
-
-### Q: How does CD check user permissions?
-
-The CD frontend calls `GET /api/admin/me/permissions` to get the current user's permissions, then checks if a given permission key is present. For example:
-```js
-var perms = await fetch('/api/admin/me/permissions').then(r=>r.json());
-if (perms.permissions === '*' || perms.permissions.includes('cd.deploy.k8s')) {
-    // show K8S deploy button
-}
-```
-
-For CI's own admin panel (`admin.html`), the built-in helper `hasPermission('xxx')` does the same check.
-
-### Q: CD added a new menu. What must I do to bring it under permission management?
-
-**No code changes required.** As `super_admin`, just do two steps in the Admin UI:
-
-1. **Permission Registration** → fill `perm_key` (e.g. `cd.your-new-menu`) + `description` + `parent_key` (for level-2 menus, point to the level-1 parent key)
-2. **Implied Rules** → if it has a parent menu, add one rule `source_key=cd.your-new-menu, target_key=<parent_key>` (child→parent direction)
-
-After that, the new permission appears in Role Edit screens and you can assign it to any role. Only when you also need a persistent DB seed or Chinese display label do you need to touch the code.
-
-### Q: How to create a new admin account?
-
-1. Log into the admin panel with a super_admin account
-2. Go to "User Management" → "Create User"
-3. Enter username, password, select a role
-4. Only `super_admin` can manage users and roles
-
-### Q: Can't access Swagger UI (/api/docs)?
-
-The docs page requires authentication. Visiting `/api/docs` auto-redirects to the login page. If `ADMIN_PASSWORD` in `app.env` is empty, access is granted directly.
-
----
-
-## Harbor & Security Scanning
-
-### Q: What's the scan-sync process?
-
-`scan-sync` is the legacy Harbor entry: in addition to the base write-back it reads the Harbor scan report. Both `scan-sync` and `registry-sync` share one write-back implementation (`RegistrySyncService`) and differ only in whether scan results are read. Scanning is supplied by the registry: Harbor supports it, `registry:2` does not — for a `registry:2` connection use `registry-sync`.
-
-1. **Validate** mapping and registry repository from `ci_job_git_map` (canonical resolution, same row as build/commit-status)
-2. **Verify** tag against the registry tag list (if the registry is reachable); a mismatch only logs, it does not block the audit record
-3. **Parse** pipeline identity: `pipeline_iid` + `sha` from request body, or fallback to latest CI pipeline
-4. **Check `ci_status`** (required, no legacy compatibility): `success` / `failed` / `running` — gates the artifact write (the audit record is ungated and always written)
-5. **Fetch scan report** (only when the registry supports scanning, i.e. Harbor): `success` = clean, `failed` = vulns, `pending` = scan not enabled; otherwise `scan_state` stays `unknown`
-6. **Write commit status** to Git platform (if Git provider registered): state mirrors the scan conclusion; when there is no scan conclusion (registry:2 or scan unavailable) it derives from `ci_status` (`success`→success, `running`→pending, `failed`→failed)
-7. **Record** (the artifact write is gated, the audit record is not):
-   - `ci_pipeline_artifacts`: **only when `ci_status=success`** (failed/running pipelines must not produce deployable artifacts, so they can never be projected as a successful push)
-   - `ci_security_checks`: **every `ci_status` is written** (the audit trail must not be lost — same as the commit-status endpoint) — `writeback_status=success` marks the push fact (`ci_status=success`), `skipped` marks a CI that did not succeed (`failed` / `running`: recorded for audit, never counted as a push); `scan_state` (Harbor conclusion) and `writeback_message` (`ci_status` + commit-status result + artifact write status) are stored alongside
-
-Three dimensions are independent:
-| Dimension | Value | Meaning |
+| Setting | Single source of truth | Can it still live in env? |
 |---|---|---|
-| `writeback_status` (security_checks column) | `success` / `skipped` | `success` = push fact (tag + repository received and `ci_status=success`); `skipped` = audit-only record for a CI that did not succeed (failed/running) — no artifact, never projected as a push. The projection only trusts `success` |
-| `scanState` (security_checks column) | `success` / `failed` / `pending` / `unknown` | scan conclusion (unknown when scanning is unavailable) |
-| `ci_status` (writeback_message prefix) | caller-supplied | CI pipeline final outcome; gates artifact write |
-
-### Q: Deploying a standard `registry:2` (no scanning) — how do I write the tag back after CI pushes the image?
-
-Call `POST /api/build/{path}/registry-sync` with `ci_status` (required), `tag` (optional), and `pipeline_iid` + `sha` supplied together. It performs the base write-back only — tag validation, `ci_pipeline_artifacts`, the audit record and the commit status — and does not read scan results. Do not call `scan-sync` for this case: there is no scan result to read. If `tag` is omitted, the first tag from the registry's tag list is used — for Harbor that is the most recently pushed tag, for `registry:2` the order is not defined, so prefer supplying `tag` explicitly.
-
-### Q: On a `registry:2` deployment, how do I list the projects / repositories / tags in the image registry?
-
-Use `/api/registry/*` (scope `registry.read` — tokens that already hold that scope keep working; since v2.11.4 the **CD service credential includes `registry.read` by default**, and existing credentials are healed on the first bootstrap after upgrading). It is registry-type agnostic — Harbor and `registry:2` both work:
-
-```bash
-curl "http://URL/api/registry/projects" -H "Authorization: Bearer $TOKEN"
-curl "http://URL/api/registry/mycode/repositories" -H "Authorization: Bearer $TOKEN"
-curl "http://URL/api/registry/mycode/repositories/<short-name>/tags" -H "Authorization: Bearer $TOKEN"
-```
-
-- The project list is derived from `/v2/_catalog`: when that endpoint is disabled on the registry (the default in most production setups) you get `500` + `message`; in that case query tags directly by full repository name.
-- Repository names come back as **short names with the project prefix stripped** (same convention as `/api/harbor`); when a short name contains `/` (e.g. `a/b` for `mycode/a/b`) it must be double-encoded as `%252F`.
-- Tag order is decided by the registry (only Harbor puts the most recently pushed tag first); do not rely on the order when you need the newest tag.
-- `/api/harbor/*` still supports Harbor only (scan trigger / scan report are Harbor features) — use `/api/registry/*` on a `registry:2` deployment.
-
-### Q: scan-sync reports "tag not found in the image registry"?
-
-- Verify the tag was actually pushed to the image registry
-- Tag names in the registry are case-sensitive
-- If the registry is unreachable, the system downgrades and passes through (doesn't block CI)
-
-### Q: What's the registry repository format?
-
-`registry_repository` must be a path with at least two segments separated by `/` (for example `team/project/image`). It must not contain a scheme, host name or port. A value that does not match the format returns 400.
-
-### Q: Harbor scan shows "pending"?
-
-Possible causes:
-- Harbor has no vulnerability scanner configured (Trivy, Clair, etc.)
-- Scan is in progress
-- Harbor service is unreachable
-
-### Q: What security scans are supported besides Harbor scanning?
-
-Through the Commit Status endpoint (`POST /api/build/{path}/commit-status`), any scan step in CI pipeline can write results back:
-
-- **Secret scanning**: Gitleaks, TruffleHog (context: `secret-scan`)
-- **SAST**: SonarQube, Semgrep (context: `sast`)
-- **Dependency scanning**: Trivy, Snyk (context: `sca`)
-- **IaC auditing**: Checkov, tfsec (context: `iac-audit`)
-
-All scan records are stored centrally in the `ci_security_checks` audit table.
-
-### Q: What does the "Write-back" column on the Security Audit page show?
-
-It records the result of each Commit Status write-back:
-
-| Status | Meaning |
-|---|---|
-| `success` | Write-back succeeded |
-| `failed` | Write-back failed |
-| `skipped` | Write-back skipped |
-| (empty) | Historical record / unknown |
-
-The result is stored in the `writeback_status` / `writeback_message` fields of `ci_security_checks` and shown on the "Security Audit" page. A failed write-back does not block the CI flow (it degrades and passes through).
-
-### Q: What fields does a security audit record contain?
-
-The `ci_security_checks` table records: `project`, `sha` (commit), `check_type` (scan type, defaults to `context`), `state` (result status), `context` (check name, e.g. `harbor-scan` / `secret-scan` / `sast` / `sca` / `iac-audit`), `description`, `tag`, `writeback_status` (write-back result), and `created_at`.
-
-### Q: The "Status / Write-back" column shows English keys instead of Chinese?
-
-This was an i18n gap in earlier versions, fixed in v2.5.1 (now translated lazily at render time). If you still see English keys, confirm your version is ≥ v2.5.1.
-
----
-
-## Database & Performance
-
-### Q: What to note when changing table structures?
-
-⚠️ When adding a table or column, update all the locations below, and **bump `APP_VERSION` every time** — it marks this version's schema changes; `schema_version` in `ci_app_settings` records the version already applied to the current database, and the migration runs only when the two differ.
-
-**Adding a new table** (e.g., `ci_new_table`):
-1. `config/AppConfig.php` → add a `TABLE_NEW_TABLE = 'ci_new_table'` constant
-2. `src/Service/Database.php` → add `CREATE TABLE IF NOT EXISTS` in `ensureTables()`, referencing the constant
-3. `database/mysql_init.sql` + `database/sqlite_init.sql` → add the same `CREATE TABLE` statement
-4. Bump `APP_VERSION`
-
-**Adding a new column**:
-1. `src/Service/Database.php` → add a line to the `$columnMigrations` map in `ensureTables()` (idempotently back-fills existing databases)
-2. Keep the table's `CREATE TABLE` in `ensureTables()` and both `.sql` init scripts in sync (fresh databases)
-3. Bump `APP_VERSION`
-
-> Note: `$columnMigrations` is the single source for back-filling columns on existing databases (`columnExists` → `ALTER ADD COLUMN`); `CREATE TABLE` and the init scripts only serve fresh databases. Column types are resolved per driver (`$VARCHAR` / `$TS_TYPE`, etc.).
-
-### Q: I clicked "Sync Schema" but nothing happened — can it change column types or drop columns?
-
-No, by design. The **🔧 Sync Schema** button on the "Data Management → 🗄️ Database" card (equivalent to `php cli/migrate.php`) is **idempotent and additive plus legacy cleanup only**: missing tables via `CREATE TABLE IF NOT EXISTS`, missing columns via `$columnMigrations` (`columnExists` → `ALTER ADD COLUMN`), missing indexes, the retired legacy table dropped, the built-in permission/role seed refreshed, and `schema_version` marked current once `verifySeed()` passes. It **never** renames or drops columns and never changes column types or primary keys — so after changing a column type, dropping a column or changing a primary key, clicking the button changes nothing. The button is not broken.
-
-Such changes are a "manual migration": **stop the service → back up (the "Back up database" button or `cli/backup-db.php`) → run the SQL with database tools → run `php cli/migrate.php` (or click the button) to re-verify**, then check that the Schema status on the "Data Management" page is back to "current" (or read `schema_current` from `GET /healthz`).
-
-### Q: "Sync Schema" says the database account lacks DDL privileges — what now?
-
-It means the application's own database account has no `CREATE` / `ALTER` privileges (very common in `DB_AUTO_MIGRATE=false` minimal-privilege deployments, where the app account only gets DML). The button answers **409** instead of a vague "migration failed", and there are two ways out:
-
-- Run `php cli/migrate.php` with an account that has DDL privileges (recommended; ideally a step in your deployment pipeline); the **read-only pre-check needs no DDL privileges** — any account can run `php cli/migrate.php --dry-run` first to see which tables/columns would be added (nothing is written; exit codes 0 = nothing to do, 2 = migration needed);
-- Or temporarily set `DB_AUTO_MIGRATE=true` and restart once (auto-migrate mode runs DDL with the app account, which only works if that account was granted database-level `ALL`).
-
-### Q: `/healthz` returns `status: degraded` or `schema_current: false` — what does that mean?
-
-- **HTTP 200 + `status=degraded`**: the database **is reachable**, but the schema version is older than the code (`schema_current=false`, e.g. the image was upgraded before the migration ran); when tables really are missing the response also carries a `tables_missing` array (the missing core table names). Running `php cli/migrate.php` or clicking "Sync Schema" restores `ok`.
-- **HTTP 503 + `status=degraded`**: the database is unreachable (or core tables are missing so the query fails) — the service really is unavailable.
-- **Why a stale version does not return 503**: during a rolling upgrade "new code + old schema" is an expected intermediate state; returning 503 as well would make the load balancer / K8s pull every replica, far more harmful than the degraded state itself. Monitoring should alert on the `status` / `schema_current` fields.
-- A pure manual deployment with `DB_AUTO_MIGRATE=false` writes no `schema_version` (the app runs no DDL), so `schema_current` stays `null` (unknown) — the probe deliberately does **not** fall back to `seed_version` (a refreshed seed proves nothing about new business columns): it neither degrades nor falsely claims alignment, even when `seed_version` matches the current version.
-- `schema_ahead=true` means the database schema version is **higher** than the code (decided via `version_compare`) = a likely **code downgrade/rollback**; combined with `schema_current=false` it separates "upgraded without migrating" from "the code was rolled back", and the two need different handling (see the next question).
-
-### Q: After upgrading, "Log Center → Deploy Logs" shows "not available / no data" — what now?
-
-- **Read the file log first**: `[部署日志] CD 端点不可用，部署日志审计降级为占位提示` ("CD endpoint unavailable, deploy-log audit degraded to a placeholder", written once per process); its context carries `reason` (the HTTP status, the exception message, or `CD_BASE_URL/CD_API_TOKEN 未配置`) and `url` (the endpoint CI expects, `/api/integration/deploy-logs`).
-- **Most likely causes**: (1) `CD_BASE_URL` / `CD_API_TOKEN` are unset on the CI side — set them to CD's base URL and the matching inbound token (same value on both sides); (2) the endpoint returns non-200 — e.g. 401 when the token does not match, or 503 with an `error_key` (`errors.cd_not_enabled` / `errors.cd_not_deployed` / `errors.db_unavailable` / `errors.ci_contract_unreachable`) when CD itself cannot serve; (3) CD is unreachable or its response is not JSON. Check CD's own health before concluding there are no deploy records.
-- **It may also mean CD was never deployed**: the endpoint simply does not answer, and the page shows the same placeholder — expected behaviour (there are no deploy records to audit), nothing to do beyond configuring `CD_BASE_URL` / `CD_API_TOKEN`.
-- **Why it degrades instead of erroring**: deploy-log auditing is a side path, and an unreachable CD must not turn the admin UI into a 500; but so that "endpoint unreachable" is never misread as "CD has no data", the repository writes one warning log on the first failure so operators can locate it at a glance.
-
-### Q: `/healthz` or the admin "System Info" reports a "Table Consistency" mismatch (`tables_list_drift`) — what now?
-
-- **What it is**: the in-code self-check (`Database::schemaListDrift()`, pure reflection, no database involved) found that the `TABLE_*` constants in `AppConfig` and the `Database::schemaTables()` probe list disagree. The most common cause is adding an application table but forgetting to add the matching line to the probe list (the `ci_api_access_logs` omission fixed in v2.8.9 was exactly that); it can also be a hand-written table name in the list (a value that is not a constant).
-- **Impact**: **visibility only** — the admin "Data Management → Tables" list shows one table fewer than the real database (or one phantom table more), and the `/healthz` `tables_missing` list cannot notice that table's absence either. Table creation / column back-fill is unaffected (the DDL authority is `ensureTables()`), so the probe only degrades (**still HTTP 200**) instead of pulling traffic; at the same time an error log line is written at bootstrap (once per process), the admin "System Info → Table Consistency" row names the tables in red, and `cli/migrate.php` prints a warning (exit code untouched).
-- **What to do**: it means this instance runs code that differs from what CI verified (an image upgrade or a hand-patched build bypassed the CI gate) — update to a build containing the fix. If you are editing the code locally, add the missing table in `Database::schemaTables()` (or verify the names against `AppConfig`) and run `vendor/bin/phpunit`: it names the missing table immediately.
-- **Why the probe never returns 500 and never pulls traffic**: this is a bookkeeping problem, not a data or schema failure; taking the service down over a list typo trades availability away for zero safety. The hard gate lives in the unit test (`DatabaseBootstrapTest::testSchemaProbeListCoversEveryAppOwnedTable`, sharing the same comparison logic as the runtime self-check).
-
-### Q: Startup fails with "RBAC seed partially failed (N items…)" — what now?
-
-It means **at least one row failed while seeding RBAC** (permission definitions / implied rules / system roles / role-permission inserts or pruning). The system deliberately **refuses to start half-broken**: the exception is thrown → the version marker is not advanced → the next boot retries the whole seed (self-healing).
-
-How to diagnose:
-
-1. Search the file log for `seedRbac 部分失败：种子未播全` — `sample` carries the first 5 failures (step, key, real error);
-2. In "Log Center → Operation Log", filter by action `rbac_seed_failed` (`detail.sample` has the same content; deduplicated for 10 minutes so retries do not spam it).
-
-Typical causes: the table was changed by hand to disagree with the code (a dropped column, an added `NOT NULL`), insufficient database privileges, or a lock timeout. Fix the root cause and restart (or run `php cli/migrate.php`); a successful retry advances the marker normally and leaves a `schema_upgrade` / `schema_init` row in the operation log.
-
-> Why fail-fast instead of "log and continue": a half-seeded RBAC shows up as "a button/endpoint that should be there is missing", which gets investigated as a feature bug for a long time — far harder to pinpoint than a failed startup.
-
-### Q: How do I generate and back up the sensitive-field encryption key `DATA_ENC_KEY`? What if I lose it or need to rotate it?
-
-`DATA_ENC_KEY` is the AES-256-GCM symmetric key (base64-encoded 32 bytes) for `ci_platform_connections` (token/username/password) and `ci_oauth_clients` (secret):
-
-- **Generate**: `php -r "echo base64_encode(random_bytes(32));"` (write it into `config/app.env`, or inject it via orchestration).
-- **Missing = fail-closed**: when it is unset, any encrypted write / read errors out; the migration scripts also exit before writing, leaving no "half-encrypted" state behind. Docker's `env-check` **refuses to start** when the key is missing (`docker compose up -d` fails with a prompt to configure it); even if that precheck is bypassed (k8s / bare metal, or the key is removed after startup), `bootstrap()` throws instead of running silently when it finds `enc:v1:` ciphertext in the DB without a key.
-- **Must back up**: if the key is lost, the token/secret ciphertext in the DB is **permanently undecryptable** (no back door, no recovery).
-- **Same value across replicas**: all web replicas and the worker must use the same key to decrypt the same plaintext.
-- **Docker replicas**: with `docker compose up -d --scale web=N`, every web replica and the worker bind-mount the same host `./config/app.env` (read-only), so a single `DATA_ENC_KEY` written there is naturally identical everywhere — do not generate it per container.
-- **Kubernetes deployment**: put `DATA_ENC_KEY` into the `devops-glue-app-env` Secret (`config/k8s/devops-glue.yaml` already carries the `CHANGE_ME_DATA_ENC_KEY` placeholder); that Secret is mounted by both the web and worker Deployments, so every Pod naturally reads the same value — do not generate it per Pod, otherwise decrypting the ciphertext fails across replicas.
-- **Leaked = everything decryptable**: anyone with the key can decrypt all ciphertext, so keep it separate from the database and never commit it to git.
-
-**Rotating the key**: this release provides no automatic rotation tool. Encryption means "the old key cannot decrypt new ciphertext and the new key cannot decrypt old ciphertext", and the admin panel only returns `*_set` booleans (no plaintext), so before rotating, back up the plaintext first (old env values or an ops ledger). After rotating, the old ciphertext is void — re-enter the values on the "Platform Connections" / "OIDC / SSO Config" page (or re-run the migration scripts) so the new key re-encrypts them.
-
-### Q: I need to roll back (downgrade) to an older version after an upgrade — how?
-
-First decide whether the old code can run against the current database. Migrations here are **additive only and there are no down scripts** (`ensureTables()` only does `CREATE TABLE IF NOT EXISTS` and `ALTER ADD COLUMN`):
-
-**1. Back up first**: the "Back up database" button or `php cli/backup-db.php --force` (zip export; restoring is the offline `bin/restore.php`, which is not shipped in the image).
-
-**2. Decide whether an in-place rollback is possible**: did this upgrade include a "manual migration" (changing a column type, dropping a column, changing a primary key, renaming)? (run `php cli/migrate.php --dry-run` for a read-only pre-check first — it shows which tables/columns the old code would add and writes nothing)
-- Yes → **it will hard-fail**: the old code's SQL no longer matches the old structure, so you must write reverse SQL by hand and rehearse it (no down script is generated).
-- No (only "Sync Schema" / `cli/migrate.php`, purely additive) → an in-place rollback usually works: tables/columns added by the new version **stay** in the database and the old code simply ignores them.
-
-**3. Roll back the code/image** (via the old Docker tag; **do not touch the data volume**). `GET /healthz` will now report `schema_current=false`; use `schema_ahead` for the direction: `true` = the database is newer than the code (i.e. a completed rollback), `false` = the code is newer than the database.
-
-**4. Align the version marker**: run `php cli/migrate.php` (or click "Sync Schema"). Note the two modes differ:
-- **auto-migrate mode**: the first request after the rollback (`bootstrap()`) runs `ensureTables()` (seeding in **merge mode**, see step 5) and rewrites the marker back to the old version, leaving a warning in the log (`… seeding in merge mode … run php cli/migrate.php to converge permissions to the old definitions if you plan to stay downgraded`);
-- **manual mode**: `schema_version` is not rewritten automatically, so the probe stays `degraded` until you explicitly run the migration.
-- **Audit trail (every path, all in the operation log)**: filter by action name in "Log Center → Operation Log":
-  - **automatic bootstrap** (no human action): first provisioning `schema_init`, version advanced `schema_upgrade`, **downgrade `schema_downgrade`** — results `success` / `success` / `failure`; `detail` carries `scope` (`schema` = structure + seed, `seed` = seed only) and `seed_mode`;
-  - **explicit migration**: both the button and `php cli/migrate.php` record `migrate_schema` (with `from → to`; the CLI previously left **no trace at all** in the UI); if the migration happens in the **downgrade direction** (aligning the marker with old code after a rollback), an **additional `schema_downgrade`** row is written (`detail.channel=explicit_migrate`, `seed_mode=prune`) plus a file WARNING — a plain "migrate_schema success" cannot tell you that the marker was pulled back and permissions were converged to the old definitions;
-  - the user is always `system` (operator type `system`); the same transition is recorded **once per 10-minute window** (multi-process startups do not spam it; a bootstrap downgrade and an explicit-migration downgrade **never deduplicate against each other** — merge keeps permissions, prune converges them, different consequences, both must be queryable). A downgrade additionally writes a file WARNING. Occasionally two identical downgrade rows share the same second: that is the race of multiple php-fpm workers bootstrapping concurrently (bounded, harmless).
-
-**5. Review RBAC (nothing is lost, but decide whether to converge)**: during a downgrade the seed automatically switches to **merge mode (add-only)** — permissions the new version granted to system roles (e.g. `viewer`) are **kept**, and mappings the current code expects are added back, so a rollback never silently narrows permissions; new `ci_permissions` / `ci_implied_rules` keys are likewise kept (residual rows, no functional impact); **custom roles are untouched**. If you intend to **stay** on the old version and want permissions converged to the old semantics, run `php cli/migrate.php` (or click "Sync Schema") once — an explicit action always **converges** to the current code definitions (prune).
-
-**6. Spot-check data-level forward compatibility**: new status values / column semantics written by the new version (build status, tag source, scan write-back status, etc.) may be misread by the old code — check by hand and restore from backup if necessary.
-
-**7. CD coordination and front-end cache**: `cd_*` tables and permissions registered by CD via the API are not deleted by a CI downgrade; if CD is newer than CI, confirm the columns CD expects still exist (or downgrade CD too). Hard-refresh the browser if it cached newer front-end JS.
-
-**8. Downgrade impact of the config migration and encryption (v2.10.0)**: `ci_platform_connections` / `ci_oauth_clients` are purely additive tables — the old code simply ignores them, and not rolling them back causes no harm; but the config migration and encryption are both **one-way**. If you deleted the connection keys from `config/app.env` after migrating, downgrading to an old version (which reads only env and not the new tables) cannot read the connections, so platform authentication fails. Therefore **do not rush to delete the env keys after migrating — delete them only once you are sure you won't downgrade**; if they were already deleted, restore them from the original env values before downgrading (non-secret fields like the URL can be read back from the DB; token/secret must be re-entered from your ops ledger).
-
-> In one line: **additive migrations usually make an in-place rollback feasible, and a downgrade never revokes permissions the new version granted (merge seeding); still watch out for the old code misreading data written by the new version, a rollback after a manual structural change requires reverse SQL first, and since v2.10.0 remember the connection config is migrated to the DB with one-way encryption — don't rush to delete the env keys after migrating.**
-
-### Q: What data is cached and for how long?
-
-| Cache Item | TTL |
-|---|---|
-| Mapping list (`map_list_{mode}`) | 30 seconds |
-| Admin Token (`admin_token_{token}`) | 24 hours |
-| Harbor API version detection (`harbor_api_version`) | 1 hour |
-
-### Q: A new admin feature is missing after an upgrade (e.g. "Migration Mode" stays `-`)?
-
-The browser has a strongly cached copy of the old JS/CSS. Before v2.8.9, nginx served `/assets/*.js|css` with `expires 30d` + `Cache-Control: public, immutable`, and asset filenames carry no content hash — so after upgrading the image, `admin.html` and the API are new while the browser still runs the old `system.js`, leaving the **"Migration Mode" row under Data Management → System Info at its inline placeholder `-`** (the old JS has no rendering code for it). Any other new front-end feature is equally invisible.
-
-v2.8.9 fixes this in two layers: JS/CSS are served with `no-cache` (revalidated on every request, 304 when unchanged), and every asset URL in the templates carries `?v={{APP_VERSION}}` (a new URL per release, so the new file is fetched directly). **If you cached the assets during an older release, one manual hard refresh (Ctrl+F5) is enough**; upgrades no longer need it afterwards.
-
-Troubleshooting: open the browser dev tools → Network and check the `Cache-Control` of the `system.js` response. If it still says `public, immutable` with an `Expires` 30 days out, you are either hitting a not-yet-expired cache entry (hard refresh once) or still running the old nginx config (the `nginx` container mounts the copy from your **deployment directory** — check which path with `docker inspect devops-glue-nginx --format "{{range .Mounts}}{{println .Source}}{{end}}"`; after fixing the right file, `docker exec devops-glue-nginx nginx -s reload` applies it — no image rebuild needed).
-
-### Q: Health check `/api/health` is slow?
-
-The default timeout for external services is 3-5 seconds. Slow external services can make the overall health check exceed 3 seconds.
-
-**Solution:**
-
-- Switch to `GET /api/health/static` (login token required; API tokens get 403): it performs no external probing and returns stats and system info in milliseconds. The admin panel renders these non-probe cards first, then waits for the detailed `/api/health` results.
-- Check network connectivity and verify all configured `BASE_URL` values are reachable; failed probes retry once automatically, so transient hiccups won't immediately mark the service degraded.
-
-### Q: MySQL connection fails / Access denied?
-
-- Verify `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME` are correct
-- Ensure the MySQL user has table creation privileges (when `DB_AUTO_MIGRATE=true`)
-- In Docker, note that `127.0.0.1` inside the container points to the container itself, not the host
-
-### Q: "Table not found" error, or unable to log in after setting `DB_AUTO_MIGRATE=false`?
-
-`DB_AUTO_MIGRATE=false` and the init scripts were never run: this mode does not create tables, so the login endpoint fails with a 500 while applying seed data because the tables are missing (`php cli/db-init.php` prints the exact cause and the next step). Three ways out:
-
-1. Run `database/mysql_init.sql` or `database/sqlite_init.sql`;
-2. Use an account with DDL privileges to run `php cli/migrate.php` (it ignores `DB_AUTO_MIGRATE` and can build an empty database in one shot);
-3. Or set `DB_AUTO_MIGRATE=true` and let the app create the tables.
-
-Note: re-running `database/*.sql` cannot add new columns to **existing** tables (the scripts contain only `CREATE TABLE IF NOT EXISTS`) — after an upgrade, use option 2.
-
----
-
-## Git Platform Integration
-
-### Q: How is git_platform auto-detected?
-
-The domain from the `git_remote` URL is matched against keywords (gitlab, github.com, gitee.com, etc.). If auto-detection fails, manually specify `git_platform` in the mapping.
-
-### Q: Which Git platforms are supported?
-
-GitLab, GitHub, Gitee, Gitea, with support for custom extensions.
-
-### Q: How to integrate a self-hosted GitLab/Gitea?
-
-On the admin "System Settings → Platform Management → Platform Connections" page, fill in the platform's URL and token (stored in the `ci_platform_connections` DB table; sensitive fields are AES-256-GCM encrypted).
-
-Set `git_platform` to `gitlab` or `gitea` in the mapping.
-
-### Q: Why doesn't Gitee support Commit Status?
-
-Gitee's public API does not support the Commit Status endpoint (returns 405). Consider Gitee Enterprise or another platform for this feature.
-
-### Q: When does `DEFAULT_GIT_PLATFORM` take effect?
-
-When the `git_remote` URL cannot be recognized by any registered Provider, it falls back to `DEFAULT_GIT_PLATFORM`.
-
-### Q: What does "Git 运行时连通性" (Git Runtime Health) actually monitor?
-
-The health check panel displays **Git runtime connectivity**, not integration health. It answers one narrow question: "can the system reach the API endpoints of the Git platforms currently referenced by existing mappings?"
-
-The check flow:
-
-```
-ci_job_git_map.git_platform (e.g., "gitee")
-        ↓
-Config match → api_base_url (e.g., "https://gitee.com/api/v5")
-        ↓
-HEAD request → HTTP 200 = reachable
-```
-
-**What it checks:** Network connectivity to the Git platform API endpoint.
-
-**What it does NOT check:**
-- Token validity / authentication status
-- Whether the actual repository exists
-- Whether webhooks are properly configured
-- Whether Jenkins can clone the repository
-
-The three possible statuses:
-
-| Status | Meaning | Display |
+| Jenkins / Git / Harbor connections (URL, account, token / password) | Console: "System Settings → Platform Management → **Platform Connections**" (`ci_platform_connections`) | ❌ Not read at runtime; only `cli/migrate-platform-connections.php` writes it once |
+| OIDC **issuer** / **id_token TTL** | Console: "**OIDC / SSO Config**" (`ci_app_settings`) | ⚠️ Don't: a non-empty DB value always wins; only an empty DB falls back to `OIDC_ISSUER` / `OIDC_ID_TOKEN_TTL` |
+| OIDC **client whitelist** (`cd` / `jenkins` / `harbor`: Secret, Redirect URI, **owning system**, enabled) | Same page (`ci_oauth_clients`) | ❌ Not read at runtime; one-off migration / fresh-DB seeding only |
+| The `cd` client's **owning system** (formerly `CD_OIDC_SYSTEM`) | Same page, the client's "**Owning system**" field | ❌ **Don't**: CD never reads it, Glue does not read it at runtime either; the **DB wins** |
+| OIDC **signing key** | env / file (`OIDC_RSA_PRIVATE_KEY` or `OIDC_KEY_FILE`) | ✅ Must: never migrated to the DB, and all replicas need the same one |
+| `DATA_ENC_KEY` / `DB_*` / `SECRET_KEY` / `CI_API_TOKEN` / `CD_API_TOKEN` / `TZ` / `LOG_*` | env | ✅ Must: still read at runtime |
+| `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` | The Glue console is authoritative, but **the CD container reads them too** | ⚠️ **Keep** them in a joint deployment (CD has no other source for its client_secret / callback URL) |
+
+### 10.2 The migration, step by step (finish one step before starting the next)
+
+The order below is for **upgrading from an earlier version**; on a **fresh database you can skip step 3** (the boot seeder handles it). The core habit: **confirm the values in the UI first, then remove the env keys**.
+
+1. **Back up the database** — console "Data Management → Backup", or `docker compose exec web php cli/backup-db.php --force`. The migration writes to the DB, so never skip this.
+2. **Upgrade the code** to v2.10.0+ (which ships `cli/migrate-*.php`). **Do not touch env yet** — the old env values are exactly the migration input.
+3. **Run the one-off migration (optional; idempotent, never overwrites existing values)**:
+
+   ```bash
+   docker compose exec web php cli/migrate-platform-connections.php   # Jenkins/Git/Harbor connections → ci_platform_connections
+   docker compose exec web php cli/migrate-oidc.php                   # issuer + client whitelist → ci_app_settings / ci_oauth_clients
+   ```
+   - On a fresh database (empty `ci_oauth_clients`) you **do not need it**: since v2.11.2 the boot seeder populates it from non-empty env values, and it stands down as soon as the table has any row (delete that row first if you want to force a rebuild).
+   - Run them anyway when you want a per-item "written / skipped" report, or when you later added env values that should be merged into the DB.
+
+4. **Verify every item in the console (the key step)** — the script only moves values into the DB; **the DB is authoritative from then on**, so confirm the real values through the UI:
+   - "System Settings → Platform Management → **Platform Connections**": all six platforms have a URL / credential (the `✓ configured` badge);
+   - "System Settings → Platform Management → **OIDC / SSO Config**": the **Issuer** is Glue's external URL, and the **`cd` client**'s Redirect URI / Secret / **Owning system** / Enabled switch are all correct (the Secret only ever reads "configured" — it is never echoed back);
+   - Click "Devops-CD → Sign in with Glue" once to prove the chain end to end (match errors against the [9.4 table](#94-symptom--cause--fix-one-page-cross-reference)).
+   - If a UI value is wrong (say, the Issuer was saved as an internal address): **edit and save it right here** — do not go back to env.
+
+5. **Only after the console is correct, clean up env** — delete the migrated keys from `config/app.env` and the root `.env` (`JENKINS_*` / `GIT_*` / `HARBOR_*` / `OIDC_ISSUER` / `OIDC_ID_TOKEN_TTL`, …). **Remember the two exceptions**:
+   - `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI`: **keep** (the CD container reads them in a joint deployment);
+   - `CD_OIDC_SYSTEM`: **delete** (it should never have been in a config file; set ownership in the console instead).
+   - Keys still read at runtime and therefore mandatory: `DB_*`, `DATA_ENC_KEY`, `OIDC_RSA_PRIVATE_KEY` / `OIDC_KEY_FILE`, `SECRET_KEY`, `CI_API_TOKEN`, `CD_API_TOKEN`, `TZ`, `LOG_*`.
+
+6. **Re-create the containers and smoke-test once**:
+
+   ```bash
+   # when deployed in the same Compose file, recreate cd as well; for a separate CD Compose file, run up -d in its directory
+   docker compose up -d --force-recreate web worker devops-cd
+   ```
+   Then verify in order: console login → mapping / build pages show data → registry query works → CD login works.
+
+7. **Know how to roll back** (write this down before upgrading):
+   - **issuer / id_token TTL**: clear the Issuer in the console and save (= deleting that settings row) to fall back to the env value;
+   - **client whitelist**: since v2.10.0 there is **no env fallback** — roll back by re-entering it in the console, or re-run `cli/migrate-oidc.php` while env still holds values;
+   - **connections**: likewise, re-enter them in the console or re-run `cli/migrate-platform-connections.php`.
+
+### 10.3 Four common misreads
+
+| Symptom | Cause | What to do |
 |---|---|---|
-| `null` (no mapping references any platform) | No runtime reference — skip check | ⚪ 无运行时引用 |
-| `true` (HEAD succeeds) | API endpoint is reachable | ✅ API 可达 |
-| `false` (HEAD fails) | API endpoint is unreachable | ❌ API 不可达 |
+| "I changed `config/app.env` / the root `.env` and nothing happens" | That key moved into the DB and env is no longer read at runtime | Edit and save it on the corresponding console page; retry after at most one revalidation window (60 s by default) |
+| "`OIDC_ISSUER` is set in env, yet CD still reports an issuer mismatch / 400" | **A non-empty DB value overrides env**: as soon as the console has an Issuer, the code only uses that | Fix it on the "OIDC / SSO Config" page; env is only the fallback when the DB is empty |
+| "Filling in `CD_OIDC_SYSTEM` changes nothing" | Its only job is to seed the `cd` client's owning system on a fresh, empty table | Expected: change the client's "**Owning system**" field in the console instead |
+| "I changed the console but did not restart the container — does it matter?" | These settings are read from the DB on each request (with a short cache / revalidation window) | No restart needed; saves apply immediately. Only env keys still read at runtime (`OIDC_RSA_PRIVATE_KEY`, `DATA_ENC_KEY`, `DB_*`, …) require re-creating containers |
 
-If no `ci_job_git_map` records reference a Git platform, the check is skipped with "无运行时引用 / No Runtime Reference" — this does **not** mean the platform is unconfigured, only that no mapping is currently using it.
-
----
-
-## Internationalization (i18n)
-
-### Q: How to switch languages?
-
-- **UI**: Language selector in the top-right corner (`中文 / English`)
-- **URL parameter**: `?lang=zh_CN` or `?lang=en`
-- **Browser**: Auto-detects the `Accept-Language` request header
-- **Storage**: Frontend remembers the choice via `localStorage('dg_lang')`
-
-### Q: Which languages are supported?
-
-Chinese (`zh_CN`) and English (`en`).
-
-### Q: How to add a new language?
-
-Using Japanese (`ja_JP`) as an example, you need to modify 4 places:
-
-**1. Register the language in the backend — `src/Service/I18nService.php`**
-
-```php
-// Line 31: which locale directories to load
-$locales = ['zh_CN', 'en', 'ja_JP'];
-
-// Line 73: available locales list
-return ['zh_CN', 'en', 'ja_JP'];
-
-// Line 89: URL param ?lang= whitelist
-if (in_array($queryLang, ['zh_CN', 'en', 'ja_JP'])) {
-
-// Accept-Language auto-detection (optional): add after line 97
-if ($lang === 'ja') return 'ja_JP';
-```
-
-**2. Create the language file — `lang/ja_JP/messages.php`**
-
-Copy the full structure of `lang/zh_CN/messages.php` and translate the values into Japanese. **Keys must be identical to the Chinese/English versions** — otherwise `__.t(key)` on the frontend returns the raw key (no fallback to Chinese).
-
-**3. Register the language mapping in the frontend — `public/assets/i18n.js`**
-
-```js
-const LANGS = { 'zh-CN': 'zh_CN', 'en': 'en', 'ja': 'ja_JP' };
-```
-
-The key is the frontend language identifier (e.g., `ja`), the value is the backend locale directory name (e.g., `ja_JP`).
-
-**4. Add the option to page language selectors — 3 HTML templates**
-
-In each page's language `<select>`, add:
-
-```html
-<option value="ja">日本語</option>
-```
-
-Pages to modify:
-- `templates/admin.html` — login page + top bar (2 places)
-- `templates/index.html` — landing page
-- `templates/swagger.html` — OpenAPI docs (has its own `switchLang()` function, needs separate handling)
-
-> **Note:** `swagger.html` uses its own `switchLang()` + `data-t` attribute system, not `__.i18n`, so it must be handled separately. The `/api/i18n/{locale}` route takes a dynamic parameter, so new locales are automatically available — no route changes needed.
-
-### Q: Does i18n affect the API?
-
-No. API responses always return raw data. i18n only affects the frontend UI and controller error messages.
+**One-line mnemonic**: connections and SSO settings — **the DB (console UI) is the single source of truth; environment variables are only for the one-off migration and fresh-DB seeding**. Once the migration is done, remove those keys from the config files (exceptions: `CD_OIDC_SECRET` / `CD_OIDC_REDIRECT_URI` must stay for the CD container, while `CD_OIDC_SYSTEM` is not even read by CD — just delete it).
 
 ---
 
-*Last updated: 2026-11-03*
+*This manual focuses on daily usage. For configuration details, API references, and troubleshooting, please refer to the Admin Configuration Manual, API Documentation, and FAQ.*
+
+---
