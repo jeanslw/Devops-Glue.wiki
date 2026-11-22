@@ -49,7 +49,7 @@ Lightweight self-hosted CI/CD gateway for small teams. Unifies Jenkins, GitLab C
 
 ##  Architecture Overview
 
-![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/c870a68eaaf6551ba3f0aad78a619b70246d1a45/docs/Image/glue-data-flow.png)
+![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/8fccd12f43298b9733bbb8d397163d88998e2c96/docs/Image/devops-glue-arch.png)
 
 ## Quick Start
 <details>
