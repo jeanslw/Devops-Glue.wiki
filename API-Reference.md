@@ -1,3 +1,4 @@
+
 > *Last updated: 2026-12-04*
 
 Base URL: `http://your-domain.com/api`
