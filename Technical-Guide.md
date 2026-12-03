@@ -1,4 +1,5 @@
 > This document is intended for developers, operations engineers, and troubleshooting. It covers all business logic, data flows, database table structures, and common issues.
+
 > *Last updated: 2026-12-04*
 ---
 
