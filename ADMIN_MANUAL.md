@@ -1,4 +1,5 @@
 > This manual is organized in a "from zero to usable" order, covering the installation, initialization, and full configuration of Devops-Glue API. Once you complete it in order, you will be able to: log in to the admin panel, connect CI / Git / Harbor platforms, configure build mode and mapping, manage permissions and roles, issue API tokens, and have the companion Devops-Glue CD call it correctly.
+
 > *Last updated：2026-12-04*
 
 ## Table of Contents
@@ -158,6 +159,12 @@ docker compose up -d --build
 # or
 podman compose up -d --build
 ```
+
+> **Podman version and provider**: `podman compose` requires **[Podman 4.7.0+](https://podman-desktop.io/docs/compose/running-compose)** and an external Compose provider. Use **Docker Compose v2.2.0+** as the provider and verify both with `podman --version` and `podman compose version`; this baseline supports the Compose file's `service_healthy` and `service_completed_successfully` startup gates.
+>
+> **Do not use stable `podman-compose` v1.6.0 for this startup path**: it maps `service_completed_successfully` to `stopped`, so a failed `env-check` is not guaranteed to block startup. The [exit-code fix](https://github.com/containers/podman-compose/commit/19bd95e9a1f220fafeb873e489691c75942e9e89) is currently only on the development branch; no released `podman-compose` minimum is declared for this fail-closed path.
+>
+> On WSL, configure `PODMAN_COMPOSE_PROVIDER` to the Linux-installed Docker Compose binary path, not a Windows executable that generates `D:\...` bind-mount paths.
 
 **Option 2: PHP built-in server**
 
