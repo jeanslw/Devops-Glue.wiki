@@ -49,7 +49,7 @@ A lightweight, self-hosted CI/CD gateway for small teams. Unifies Jenkins, GitLa
 
 ##  Architecture Overview
 
-![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/8fccd12f43298b9733bbb8d397163d88998e2c96/docs/Image/devops-glue-arch.png)
+![CI Data Flow](https://github.com/jeanslw/Devops-Glue/blob/d39b40f7dddbe45f09a3a2b6a3ccdc86005e40fa/docs/Image/devops-glue-arch.png)
 
 ## Quick Start
 <details>
