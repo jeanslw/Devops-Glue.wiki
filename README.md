@@ -1,8 +1,6 @@
 # Devops-Glue API v2.11.7
 Devops-Glue is an integration and traceability API for existing toolchains. Based on Slim4, it is a lightweight CI management service built for small teams, a continuous integration/continuous delivery data aggregation platform designed specifically for small teams.
 
-> **[Chinese](README_ZH-CN.md) | [English](README.md)**
-
 [![Releases](https://img.shields.io/github/v/release/jeanslw/Devops-Glue?style=flat-square&label=Release)](https://github.com/jeanslw/Devops-Glue/releases/latest)
 [![CI Pipeline](https://github.com/jeanslw/Devops-Glue/actions/workflows/ci.yml/badge.svg)](https://github.com/jeanslw/Devops-Glue/actions/workflows/ci.yml)
 [![Security Check](https://github.com/jeanslw/Devops-Glue/actions/workflows/security.yml/badge.svg)](https://github.com/jeanslw/Devops-Glue/actions/workflows/security.yml)
