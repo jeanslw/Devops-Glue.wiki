@@ -24,6 +24,38 @@ Devops-Glue is an integration and traceability API for existing toolchains. Base
 - **Unified audit view**: aggregate build records, logs, permissions, artifact information, and deployment information.
 - **Small-team friendly**: Docker Compose deployment, a lightweight architecture, and optional OIDC/SSO and LDAP integration.
 
+### Core Traceability Chain
+
+```mermaid
+flowchart LR
+    classDef blue fill:#4A72FA,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
+    classDef orange fill:#FF7A00,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
+    classDef green fill:#12B76A,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
+    classDef purple fill:#7857F7,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
+    classDef red fill:#F94B52,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
+    classDef cyan fill:#00BDB5,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
+    classDef gray fill:#475467,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
+
+    A["Git Commit"]:::blue
+    B["3rd Party Scan<br><span style='font-size:10px; font-weight:normal;'>Commit Status Write-back</span>"]:::orange
+    C["Builder"]:::green
+    D["Image<br>Registry"]:::purple
+    E["Trimy Scan<br><span style='font-size:10px; font-weight:normal;'>Ayc Scan Write-back</span>"]:::red
+    F["Deploy"]:::cyan
+    G["Notification<br><span style='font-size:10px; font-weight:normal;'>Webhook / Bot</span>"]:::gray
+
+    A --> B --> C --> D --> E --> F --> G
+```
+ 
+## System Screenshots
+
+![System Overview](https://github.com/jeanslw/Devops-Glue/blob/c16f63959e14253925ea8146c8a6006325697f1c/docs/Image/system_info.png)
+
+![System Status](https://github.com/jeanslw/Devops-Glue/blob/c16f63959e14253925ea8146c8a6006325697f1c/docs/Image/system_running.png)
+
+##  Architecture Overview
+
+![System Architecture](https://github.com/jeanslw/Devops-Glue/blob/92f72e33e55afe9408cdc1478a009a967d39e226/docs/Image/devops-glue-arch.png)
 
 ## Quick Start
 <details>
