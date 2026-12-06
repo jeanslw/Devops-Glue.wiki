@@ -1,8 +1,6 @@
 # Devops-Glue API
 Devops-Glue is an integration and traceability API for existing toolchains. Based on Slim4, it is a lightweight CI management service built for small teams, a continuous integration/continuous delivery data aggregation platform designed specifically for small teams.
 
-> **[Chinese](README_ZH-CN.md) | [English](README.md)**
-
 [![Releases](https://img.shields.io/github/v/release/jeanslw/Devops-Glue?style=flat-square&label=Release)](https://github.com/jeanslw/Devops-Glue/releases/latest)
 [![CI Pipeline](https://github.com/jeanslw/Devops-Glue/actions/workflows/ci.yml/badge.svg)](https://github.com/jeanslw/Devops-Glue/actions/workflows/ci.yml)
 [![Security Check](https://github.com/jeanslw/Devops-Glue/actions/workflows/security.yml/badge.svg)](https://github.com/jeanslw/Devops-Glue/actions/workflows/security.yml)
@@ -27,38 +25,6 @@ Devops-Glue is an integration and traceability API for existing toolchains. Base
 - **Unified audit view**: aggregate build records, logs, permissions, artifact information, and deployment information.
 - **Small-team friendly**: Docker Compose deployment, a lightweight architecture, and optional OIDC/SSO and LDAP integration.
 
-### Core Traceability Chain
-
-```mermaid
-flowchart LR
-    classDef blue fill:#4A72FA,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
-    classDef orange fill:#FF7A00,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
-    classDef green fill:#12B76A,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
-    classDef purple fill:#7857F7,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
-    classDef red fill:#F94B52,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
-    classDef cyan fill:#00BDB5,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
-    classDef gray fill:#475467,stroke:none,color:#fff,rx:15,ry:15,font-weight:bold;
-
-    A["Git Commit"]:::blue
-    B["3rd Party Scan<br><span style='font-size:10px; font-weight:normal;'>Commit Status Write-back</span>"]:::orange
-    C["Builder"]:::green
-    D["Image<br>Registry"]:::purple
-    E["Trimy Scan<br><span style='font-size:10px; font-weight:normal;'>Ayc Scan Write-back</span>"]:::red
-    F["Deploy"]:::cyan
-    G["Notification<br><span style='font-size:10px; font-weight:normal;'>Webhook / Bot</span>"]:::gray
-
-    A --> B --> C --> D --> E --> F --> G
-```
- 
-## System Screenshots
-
-![System Overview](docs/Image/system_info.png)
-
-![System Status](docs/Image/system_running.png)
-
-##  Architecture Overview
-
-![System Architecture](public/assets/devops-glue-arch.svg)
 
 ## Quick Start
 <details>
